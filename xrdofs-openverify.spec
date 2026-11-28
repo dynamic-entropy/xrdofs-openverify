@@ -1,8 +1,8 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.8
-Release:        2%{?dist}
+Version:        0.5.9
+Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
 License:        MIT
@@ -57,6 +57,9 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Sat Nov 28 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.9-1
+- No plugin change. Publish this version so the canary can install a package it does not already have.
+
 * Sat Nov 28 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.8-2
 - Runtime xrootd floor comes from xrootd_min_evr so a CI build can refuse
   servers older than the xrootd it was compiled against.
