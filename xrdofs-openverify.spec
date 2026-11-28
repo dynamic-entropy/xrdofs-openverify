@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.9
+Version:        0.5.10
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -57,6 +57,10 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Sat Nov 28 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.10-1
+- Split unverified pass-through (queue, cleartext, unparsed URL) from checked accepts.
+- Record one open outcome per open so the funnel partitions opens_total. Dashboards follow disposition, delay outcome, catalog compare, queue wait, and fail-safe trips.
+
 * Sat Nov 28 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.9-1
 - No plugin change. Publish this version so the canary can install a package it does not already have.
 

@@ -26,11 +26,11 @@ existing dashboard without that variable leaves `${DS_PROMETHEUS}` as a literal 
 | Rate interval | Bin for `rate()` panels (`auto`, `1m`, `5m`, `1h`, …) |
 | Site | Multi-select `host` from probe/failure/`host_busy` series. All host-labeled panels honor this (1b, probe errors, site health, inflight busy). |
 | Error reason | Multi-select `reason` (scoped to selected sites) |
-| Delay outcome | Filter redirect-delay heatmap by outcome |
+| Delay outcome | Filter redirect-delay heatmap and p50/p95/p99 by outcome |
 
 Sections (read top to bottom):
 
-- **1. Query funnel** — opens classified, Rucio/cmsd/transit accepts, stalls; each `open()` outcome vs why Rucio did not accept
+- **1. Query funnel** — Rucio lookups, checked Rucio/cmsd accepts, unverified pass-through, stalls; each `open()` outcome (`opens_total` matches the stack) vs why Rucio did not accept
 - **1b. Selected site** — probe rate to the Site picker host(s): Rucio vs cmsd, success vs failure (needs `verify_probes_total`, 0.5.6+)
 - **2. Rucio path** — `list_replicas` decision, skip prefix, replica accept/exhaust, probe errors
 - **3. cmsd path** — stalls, hop accept, retry exhaust, recover-after-Rucio-exhaust, probe errors
@@ -52,7 +52,9 @@ once a host has a verify outcome recorded).
 - `xrootd_openverify_queue_wait_seconds` (histogram by `result` = `admitted` | `timeout`)
 - `xrootd_openverify_verify_rtt_seconds` (histogram by `result` = `success` | `failure`)
 - `xrootd_openverify_cmsd_stalls_total` / `cmsd_stall_seconds_total` (event rate / configured stall seconds sum; not a latency histogram)
-- `xrootd_openverify_accepted_total` (`source` = `rucio` \| `cmsd` \| `xrootd` \| `skip`; cmsd `attempt` = redirect candidate `1`|`2`|`3`; rucio `attempt` = ordered replica that passed verify `1`…`4`|`5+`; xrootd/skip `attempt` = `1`)
+- `xrootd_openverify_opens_total` (one sample per plugin `open()` that entered OpenVerify)
+- `xrootd_openverify_open_outcome_total` (`outcome` = `rucio_verified` \| `rucio_cache` \| `rucio_unverified` \| `cmsd_verified` \| `cmsd_cache` \| `cmsd_unverified` \| `transit` \| `skip` \| `stall` \| `retry_exhausted` \| `observe` \| `cmsd_error` \| `cmsd_ok` \| `other`; the outcomes partition `opens_total`)
+- `xrootd_openverify_accepted_total` (`source` = `rucio` \| `cmsd` \| `xrootd` \| `skip`; `disposition` = `verified` \| `cache` on rucio/cmsd, `passthrough` on xrootd/skip; cmsd `attempt` = redirect candidate `1`|`2`|`3`; rucio `attempt` = ordered replica that passed verify or the positive cache `1`…`4`|`5+`; xrootd/skip `attempt` = `1`). Unverified queue/cleartext pass-through is not an accept.
 - `xrootd_openverify_static_fallback_total` (`fallback` = `transit` — static `xrootd.redirect` ENOENT hop, no verify)
 - `xrootd_openverify_skip_prefix_total` (`reason` = matched `XRD_OPENVERIFY_SKIP_PREFIX`, e.g. `/store/test/xrootd`)
 - `xrootd_openverify_retry_exhausted_total`
@@ -66,7 +68,7 @@ once a host has a verify outcome recorded).
 - `xrootd_openverify_rucio_curl_handle_total` (`result` = `reused` \| `new` — idle pool vs new easy)
 - `xrootd_openverify_rucio_curl_pool_handles` / `_idle` / `_inflight` (gauges)
 - `xrootd_openverify_rucio_curl_pool_grows_total` / `_shrinks_total`
-- `xrootd_openverify_location_source_total` (`source` = `rucio` \| `cmsd` \| `xrootd` — locate path / static fallback, not destination site)
+- `xrootd_openverify_location_source_total` (`source` = `rucio` \| `cmsd` \| `xrootd` \| `skip`; `disposition` = `verified` \| `cache` \| `unverified` on rucio/cmsd, `passthrough` on xrootd/skip). `unverified` did not pass verify or the positive cache.
 - `xrootd_openverify_locate_rtt_seconds` (histogram `source=rucio` — cache-miss list_replicas)
 
 **Appear after first event:**
@@ -150,7 +152,7 @@ name ending in `_Tape`) before try-order. PFN try-order is selected by
 | `rucio_candidates_total` | (instance) | PFN candidates from successful lookups |
 | `rucio_exhausted_total` | (instance) | Lookup `ok` but no PFN accepted (verify/cache/quarantine/`tried=`); fall through to cmsd |
 | `rucio_exhausted_recovered_total` | (instance) | Subset of exhaust where **cmsd openverify then accepted** (Rucio failed, cmsd saved the open) |
-| `rucio_cmsd_compare_total` | `result=overlap\|catalog_disagree` | Diagnostic split of recovered by hostname vs Rucio list (sum = recovered) |
+| `rucio_cmsd_compare_total` | `result=overlap\|catalog_disagree` | Split of recovered by hostname vs Rucio list (sum = recovered). `overlap` = probe/ordering problem; `catalog_disagree` = cmsd named a host Rucio did not list. Charted on the cmsd path row. |
 | `rucio_curl_tcp_total` | `result=reused\|new` | After each Rucio HTTP transfer: `CURLINFO_NUM_CONNECTS==0` (TCP reuse) vs new connect |
 | `rucio_curl_handle_total` | `result=reused\|new` | Easy handle from idle pool vs freshly `curl_easy_init` (pool growth) |
 | `rucio_curl_pool_handles` | (instance) | Current easy handles in the pool (warm min … max) |
@@ -158,7 +160,7 @@ name ending in `_Tape`) before try-order. PFN try-order is selected by
 | `rucio_curl_pool_inflight` | (instance) | Checked-out handles (in a transfer) |
 | `rucio_curl_pool_grows_total` | (instance) | Demand-driven creates above warm min |
 | `rucio_curl_pool_shrinks_total` | (instance) | Idle extras destroyed (15s TTL / shrink) |
-| `location_source_total` | `source=rucio\|cmsd\|xrootd\|skip` | Accepted open’s locate path (`xrootd` = transit pass-through; `skip` = `SKIP_PREFIX`; **not errors**) |
+| `location_source_total` | `source=rucio\|cmsd\|xrootd\|skip`, `disposition=verified\|cache\|unverified\|passthrough` | Where the client was sent. `unverified` = queue, cleartext, or unparsed pass-through (not a checked accept). `passthrough` = transit or `SKIP_PREFIX` |
 | `locate_rtt_seconds` | `source=rucio` | Cache-miss `list_replicas` wall time (Acquire + optional auth + POST). Not cmsd select; stall wait is `cmsd_stalls_total` |
 | `static_fallback_total` | `fallback=transit` | Successful static ENOENT redirect accepted without verify (not an error) |
 
@@ -195,11 +197,11 @@ When Rucio is enabled, cmsd + static-fallback accepts should satisfy:
 Static `xrootd` accepts (transit) are successful pass-throughs, not errors.
 
 ```promql
-# Share of verified accepts from Rucio (exclude static xrootd.redirect fallback —
-# transit pass-through is a successful accept, not a locate failure)
-sum(rate(xrootd_openverify_location_source_total{source="rucio"}[5m]))
+# Share of checked accepts from Rucio (verified or positive cache).
+# Excludes unverified pass-through, transit, and SKIP_PREFIX.
+sum(rate(xrootd_openverify_location_source_total{source="rucio",disposition=~"verified|cache"}[5m]))
 /
-clamp_min(sum(rate(xrootd_openverify_location_source_total{source=~"rucio|cmsd"}[5m])), 1e-9)
+clamp_min(sum(rate(xrootd_openverify_location_source_total{source=~"rucio|cmsd",disposition=~"verified|cache"}[5m])), 1e-9)
 
 # Soft-fail (no usable list_replicas — includes empty replica list)
 sum(rate(xrootd_openverify_rucio_lookups_total{result=~"empty|auth_error|timeout|error"}[5m]))
@@ -243,7 +245,7 @@ source; client `tried=` skips on the Rucio path do not.
 
 | Metric | Labels | Meaning |
 |--------|--------|---------|
-| `accepted_total` | `source=rucio\|cmsd\|xrootd\|skip`, `attempt=…` | rucio: verify succeeded on Nth ordered replica (`5+` overflow); cmsd: Nth redirect candidate; xrootd/skip: always `1` |
+| `accepted_total` | `source=…`, `disposition=verified\|cache\|passthrough`, `attempt=…` | Checked accepts only. rucio/cmsd: `verified` or `cache` on that attempt (`5+` overflow for rucio). xrootd/skip: `passthrough`, attempt `1`. Unverified pass-through is `location_source` / `open_outcome`, not this counter. |
 | `retry_exhausted_total` | (instance) | Enforce only: cmsd max attempts with no verify success; last redirect returned best-effort |
 
 ```promql

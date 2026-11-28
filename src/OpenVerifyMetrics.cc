@@ -4,6 +4,7 @@
 #include "OpenVerifyStaticFallback.hh"
 
 #include <algorithm>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -263,29 +264,34 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
             "xrootd_openverify_cmsd_stall_seconds_total"
          << (m_instance_label.empty() ? std::string() : ("{xrootd_instance=\"" + m_instance_label + "\"}")) << " "
          << m_cmsd_stall_seconds_sum.load(std::memory_order_relaxed) << "\n"
-            "# HELP xrootd_openverify_accepted_total Opens that accepted a redirect: "
-            "rucio=verify succeeded on Nth ordered replica; cmsd=Nth redirect candidate; "
-            "xrootd=static xrootd.redirect fallback (no verify); "
-            "skip=XRD_OPENVERIFY_SKIP_PREFIX passthrough (no Rucio, no verify).\n"
+            "# HELP xrootd_openverify_accepted_total Opens that accepted a checked redirect: "
+            "disposition=verified (open_verify succeeded) or cache (positive cache) on rucio/cmsd; "
+            "passthrough on xrootd (static redirect) and skip (SKIP_PREFIX). "
+            "Unverified queue/cleartext pass-through is not counted here.\n"
             "# TYPE xrootd_openverify_accepted_total counter\n";
     {
         std::lock_guard<std::mutex> lock(m_rucio_accept_mtx);
         for (int a = 1; a <= kMaxRucioReplicaLabel; ++a) {
             const auto it = m_accepted_rucio_by_replica.find(a);
-            const uint64_t n = (it != m_accepted_rucio_by_replica.end()) ? it->second : 0;
+            const uint64_t verified = (it != m_accepted_rucio_by_replica.end()) ? it->second.verified : 0;
+            const uint64_t cache = (it != m_accepted_rucio_by_replica.end()) ? it->second.cache : 0;
             const bool overflow = (a >= kMaxRucioReplicaLabel);
             // Label still "attempt" for scrape compatibility; means replica index for rucio.
-            body << "xrootd_openverify_accepted_total{source=\"rucio\",attempt=\"" << a
-                 << (overflow ? "+" : "") << "\"" << lbl << "} " << n << "\n";
+            body << "xrootd_openverify_accepted_total{source=\"rucio\",disposition=\"verified\",attempt=\"" << a
+                 << (overflow ? "+" : "") << "\"" << lbl << "} " << verified << "\n"
+                 << "xrootd_openverify_accepted_total{source=\"rucio\",disposition=\"cache\",attempt=\"" << a
+                 << (overflow ? "+" : "") << "\"" << lbl << "} " << cache << "\n";
         }
     }
     for (int a = 0; a < kMaxCmsdAcceptAttempts; ++a) {
-        body << "xrootd_openverify_accepted_total{source=\"cmsd\",attempt=\"" << (a + 1) << "\"" << lbl << "} "
-             << m_accepted_cmsd_by_attempt[a].load(std::memory_order_relaxed) << "\n";
+        body << "xrootd_openverify_accepted_total{source=\"cmsd\",disposition=\"verified\",attempt=\"" << (a + 1)
+             << "\"" << lbl << "} " << m_accepted_cmsd_verified[a].load(std::memory_order_relaxed) << "\n"
+             << "xrootd_openverify_accepted_total{source=\"cmsd\",disposition=\"cache\",attempt=\"" << (a + 1) << "\""
+             << lbl << "} " << m_accepted_cmsd_cache[a].load(std::memory_order_relaxed) << "\n";
     }
-    body << "xrootd_openverify_accepted_total{source=\"xrootd\",attempt=\"1\"" << lbl << "} "
-         << m_accepted_xrootd.load(std::memory_order_relaxed) << "\n"
-            "xrootd_openverify_accepted_total{source=\"skip\",attempt=\"1\""
+    body << "xrootd_openverify_accepted_total{source=\"xrootd\",disposition=\"passthrough\",attempt=\"1\"" << lbl
+         << "} " << m_accepted_xrootd.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_accepted_total{source=\"skip\",disposition=\"passthrough\",attempt=\"1\""
          << lbl << "} " << m_accepted_skip.load(std::memory_order_relaxed) << "\n"
             "# HELP xrootd_openverify_static_fallback_total Successful static xrootd.redirect "
             "pass-throughs (no verify). Not an error — e.g. cms-xrd-transit ENOENT fallback.\n"
@@ -366,18 +372,48 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
          << lbl << "} " << m_rucio_cmsd_compare_overlap.load(std::memory_order_relaxed) << "\n"
             "xrootd_openverify_rucio_cmsd_compare_total{result=\"catalog_disagree\""
          << lbl << "} " << m_rucio_cmsd_compare_catalog_disagree.load(std::memory_order_relaxed) << "\n"
-            "# HELP xrootd_openverify_location_source_total Accepted opens by locate path "
-            "(rucio / cmsd verify, static xrootd.redirect pass-through, or SKIP_PREFIX). "
-            "source=xrootd and source=skip are not errors.\n"
+            "# HELP xrootd_openverify_opens_total Plugin open() calls that entered OpenVerify "
+            "(excludes write/create bypass).\n"
+            "# TYPE xrootd_openverify_opens_total counter\n"
+            "xrootd_openverify_opens_total"
+         << (m_instance_label.empty() ? std::string() : ("{xrootd_instance=\"" + m_instance_label + "\"}")) << " "
+         << m_opens.load(std::memory_order_relaxed) << "\n"
+            "# HELP xrootd_openverify_open_outcome_total Terminal outcome of each OpenVerify open(). "
+            "One sample per opens_total. rucio_*/cmsd_* verified and cache passed a check; "
+            "unverified is queue, cleartext, or unparsed pass-through.\n"
+            "# TYPE xrootd_openverify_open_outcome_total counter\n";
+    {
+        static constexpr const char* kOutcomeNames[] = {
+            "rucio_verified", "rucio_cache",     "rucio_unverified", "cmsd_verified", "cmsd_cache",
+            "cmsd_unverified", "transit",        "skip",             "stall",         "retry_exhausted",
+            "observe",         "cmsd_error",     "cmsd_ok",          "other"};
+        static_assert(sizeof(kOutcomeNames) / sizeof(kOutcomeNames[0]) == kOpenOutcomeCount,
+                      "open outcome label count");
+        for (int i = 0; i < kOpenOutcomeCount; ++i) {
+            body << "xrootd_openverify_open_outcome_total{outcome=\"" << kOutcomeNames[i] << "\"" << lbl << "} "
+                 << m_open_outcome[i].load(std::memory_order_relaxed) << "\n";
+        }
+    }
+    body << "# HELP xrootd_openverify_location_source_total Where the client redirect was sent, "
+            "and whether that hop was checked. disposition=verified|cache|unverified on rucio/cmsd; "
+            "passthrough on xrootd (transit) and skip. unverified is not a successful probe.\n"
             "# TYPE xrootd_openverify_location_source_total counter\n"
-            "xrootd_openverify_location_source_total{source=\"rucio\""
-         << lbl << "} " << m_location_source_rucio.load(std::memory_order_relaxed) << "\n"
-            "xrootd_openverify_location_source_total{source=\"cmsd\""
-         << lbl << "} " << m_location_source_cmsd.load(std::memory_order_relaxed) << "\n"
-            "xrootd_openverify_location_source_total{source=\"xrootd\""
-         << lbl << "} " << m_location_source_xrootd.load(std::memory_order_relaxed) << "\n"
-            "xrootd_openverify_location_source_total{source=\"skip\""
-         << lbl << "} " << m_location_source_skip.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"rucio\",disposition=\"verified\""
+         << lbl << "} " << m_loc_rucio_verified.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"rucio\",disposition=\"cache\""
+         << lbl << "} " << m_loc_rucio_cache.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"rucio\",disposition=\"unverified\""
+         << lbl << "} " << m_loc_rucio_unverified.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"cmsd\",disposition=\"verified\""
+         << lbl << "} " << m_loc_cmsd_verified.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"cmsd\",disposition=\"cache\""
+         << lbl << "} " << m_loc_cmsd_cache.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"cmsd\",disposition=\"unverified\""
+         << lbl << "} " << m_loc_cmsd_unverified.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"xrootd\",disposition=\"passthrough\""
+         << lbl << "} " << m_loc_xrootd_passthrough.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"skip\",disposition=\"passthrough\""
+         << lbl << "} " << m_loc_skip_passthrough.load(std::memory_order_relaxed) << "\n"
             "# HELP xrootd_openverify_rucio_curl_tcp_total Rucio HTTP transfers by TCP reuse "
             "(CURLINFO_NUM_CONNECTS: reused=0 new connections, new>=1).\n"
             "# TYPE xrootd_openverify_rucio_curl_tcp_total counter\n"
@@ -726,21 +762,132 @@ void OpenVerifyMetrics::RecordCmsdStall(int seconds) {
     NoteUpdate();
 }
 
-void OpenVerifyMetrics::RecordOpenAccepted(int attempt, const std::string& source) {
+namespace {
+
+const char* CheckedKind(const char* kind) {
+    if (kind != nullptr &&
+        (std::strcmp(kind, "verified") == 0 || std::strcmp(kind, "cache") == 0 || std::strcmp(kind, "unverified") == 0)) {
+        return kind;
+    }
+    return "unverified";
+}
+
+const char* OutcomeForChecked(const char* source, const char* disposition) {
+    const bool rucio = std::strcmp(source, "rucio") == 0;
+    if (std::strcmp(disposition, "verified") == 0) return rucio ? "rucio_verified" : "cmsd_verified";
+    if (std::strcmp(disposition, "cache") == 0) return rucio ? "rucio_cache" : "cmsd_cache";
+    return rucio ? "rucio_unverified" : "cmsd_unverified";
+}
+
+}  // namespace
+
+OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio, bool from_xrootd, bool from_skip,
+                                       const char* accept_kind, bool observe, int retry_count, int max_retries) {
+    OpenVerifyTerminal term;
+    term.outcome = "other";
+    term.source = "none";
+    term.disposition = "none";
+    term.record_accept = false;
+    term.record_location = false;
+    term.record_retry_exhausted = false;
+    term.record_static_fallback = false;
+
+    if (finish == OpenVerifyFinish::Stall) {
+        term.outcome = "stall";
+        return term;
+    }
+    if (finish == OpenVerifyFinish::Accepted) {
+        if (from_xrootd) {
+            term.outcome = "transit";
+            term.source = "xrootd";
+            term.disposition = "passthrough";
+            term.record_static_fallback = true;
+        } else if (from_skip) {
+            term.outcome = "skip";
+            term.source = "skip";
+            term.disposition = "passthrough";
+        } else {
+            term.source = from_rucio ? "rucio" : "cmsd";
+            term.disposition = CheckedKind(accept_kind);
+            term.outcome = OutcomeForChecked(term.source, term.disposition);
+        }
+        term.record_location = true;
+        term.record_accept = std::strcmp(term.disposition, "unverified") != 0;
+        return term;
+    }
+    if (finish == OpenVerifyFinish::Redirect && observe) {
+        term.outcome = "observe";
+        return term;
+    }
+    if (finish == OpenVerifyFinish::Redirect && retry_count >= max_retries) {
+        term.outcome = "retry_exhausted";
+        term.record_retry_exhausted = true;
+        return term;
+    }
+    if (finish == OpenVerifyFinish::Error) {
+        term.outcome = "cmsd_error";
+        return term;
+    }
+    if (finish == OpenVerifyFinish::Ok) {
+        term.outcome = "cmsd_ok";
+        return term;
+    }
+    return term;
+}
+
+void OpenVerifyMetrics::RecordOpenStarted() {
+    m_opens.fetch_add(1, std::memory_order_relaxed);
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::RecordOpenOutcome(const std::string& outcome) {
+    static constexpr const char* kOutcomeNames[] = {
+        "rucio_verified", "rucio_cache",     "rucio_unverified", "cmsd_verified", "cmsd_cache",
+        "cmsd_unverified", "transit",        "skip",             "stall",         "retry_exhausted",
+        "observe",         "cmsd_error",     "cmsd_ok",          "other"};
+    static_assert(sizeof(kOutcomeNames) / sizeof(kOutcomeNames[0]) == kOpenOutcomeCount, "open outcome label count");
+    int idx = kOpenOutcomeCount - 1;
+    for (int i = 0; i < kOpenOutcomeCount; ++i) {
+        if (outcome == kOutcomeNames[i]) {
+            idx = i;
+            break;
+        }
+    }
+    m_open_outcome[idx].fetch_add(1, std::memory_order_relaxed);
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::RecordOpenAccepted(int attempt, const std::string& source, const std::string& disposition) {
+    if (disposition == "unverified" || disposition == "none") return;
     if (attempt < 1) attempt = 1;
     if (source == "rucio") {
+        if (disposition != "verified" && disposition != "cache") return;
         if (attempt > kMaxRucioReplicaLabel) attempt = kMaxRucioReplicaLabel;
         {
             std::lock_guard<std::mutex> lock(m_rucio_accept_mtx);
-            m_accepted_rucio_by_replica[attempt] += 1;
+            RucioAcceptCounts& counts = m_accepted_rucio_by_replica[attempt];
+            if (disposition == "verified") {
+                counts.verified += 1;
+            } else {
+                counts.cache += 1;
+            }
         }
     } else if (source == "xrootd") {
+        if (disposition != "passthrough") return;
         m_accepted_xrootd.fetch_add(1, std::memory_order_relaxed);
     } else if (source == "skip") {
+        if (disposition != "passthrough") return;
         m_accepted_skip.fetch_add(1, std::memory_order_relaxed);
-    } else {
+    } else if (source == "cmsd") {
+        if (disposition != "verified" && disposition != "cache") return;
         if (attempt > kMaxCmsdAcceptAttempts) attempt = kMaxCmsdAcceptAttempts;
-        m_accepted_cmsd_by_attempt[attempt - 1].fetch_add(1, std::memory_order_relaxed);
+        if (disposition == "verified") {
+            m_accepted_cmsd_verified[attempt - 1].fetch_add(1, std::memory_order_relaxed);
+        } else {
+            m_accepted_cmsd_cache[attempt - 1].fetch_add(1, std::memory_order_relaxed);
+        }
+    } else {
+        return;
     }
     NoteUpdate();
 }
@@ -843,16 +990,27 @@ void OpenVerifyMetrics::RecordRucioCmsdCompare(const std::string& result) {
     NoteUpdate();
 }
 
-void OpenVerifyMetrics::RecordLocationSource(const std::string& source) {
-    if (source == "rucio") {
-        m_location_source_rucio.fetch_add(1, std::memory_order_relaxed);
-    } else if (source == "xrootd") {
-        m_location_source_xrootd.fetch_add(1, std::memory_order_relaxed);
-    } else if (source == "skip") {
-        m_location_source_skip.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        m_location_source_cmsd.fetch_add(1, std::memory_order_relaxed);
+void OpenVerifyMetrics::RecordLocationSource(const std::string& source, const std::string& disposition) {
+    std::atomic<uint64_t>* slot = nullptr;
+    if (source == "rucio" && disposition == "verified") {
+        slot = &m_loc_rucio_verified;
+    } else if (source == "rucio" && disposition == "cache") {
+        slot = &m_loc_rucio_cache;
+    } else if (source == "rucio" && disposition == "unverified") {
+        slot = &m_loc_rucio_unverified;
+    } else if (source == "cmsd" && disposition == "verified") {
+        slot = &m_loc_cmsd_verified;
+    } else if (source == "cmsd" && disposition == "cache") {
+        slot = &m_loc_cmsd_cache;
+    } else if (source == "cmsd" && disposition == "unverified") {
+        slot = &m_loc_cmsd_unverified;
+    } else if (source == "xrootd" && disposition == "passthrough") {
+        slot = &m_loc_xrootd_passthrough;
+    } else if (source == "skip" && disposition == "passthrough") {
+        slot = &m_loc_skip_passthrough;
     }
+    if (slot == nullptr) return;
+    slot->fetch_add(1, std::memory_order_relaxed);
     NoteUpdate();
 }
 

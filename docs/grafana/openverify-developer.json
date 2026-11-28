@@ -654,8 +654,8 @@
     {
       "id": 17,
       "type": "timeseries",
-      "title": "Redirect delay p50 / p95 / p99 (all outcomes)",
-      "description": "All-outcomes hop latency quantiles. Spikes near configured timeouts are often queue/verify timeouts \u2014 prefer Queue admissions and Verify RTT (success) for tuning.",
+      "title": "Redirect delay p50 / p95 / p99",
+      "description": "Hop latency quantiles for the selected Delay outcome. All outcomes mixed together hide whether a spike is a cache hit, a queue wait, or a verify timeout.",
       "gridPos": {
         "h": 8,
         "w": 24,
@@ -669,7 +669,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(xrootd_openverify_redirect_delay_seconds_bucket{xrootd_instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(xrootd_openverify_redirect_delay_seconds_bucket{outcome=~\"$delay_outcome\",xrootd_instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "datasource": {
             "type": "prometheus",
@@ -680,7 +680,7 @@
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(xrootd_openverify_redirect_delay_seconds_bucket{xrootd_instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(xrootd_openverify_redirect_delay_seconds_bucket{outcome=~\"$delay_outcome\",xrootd_instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "datasource": {
             "type": "prometheus",
@@ -691,7 +691,7 @@
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(xrootd_openverify_redirect_delay_seconds_bucket{xrootd_instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(xrootd_openverify_redirect_delay_seconds_bucket{outcome=~\"$delay_outcome\",xrootd_instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "datasource": {
             "type": "prometheus",
@@ -831,6 +831,74 @@
           "mode": "multi"
         }
       }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Queue wait (admitted vs timeout)",
+      "description": "Mean FIFO wait for leaders. admitted got a probe slot. timeout hit QUEUE_TIMEOUT before open_verify. queue_full rejects are not in this histogram.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 52
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(xrootd_openverify_queue_wait_seconds_sum{result=\"admitted\",xrootd_instance=~\"$instance\"}[$__rate_interval])) / clamp_min(sum(rate(xrootd_openverify_queue_wait_seconds_count{result=\"admitted\",xrootd_instance=~\"$instance\"}[$__rate_interval])), 1e-9)",
+          "legendFormat": "admitted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(xrootd_openverify_queue_wait_seconds_sum{result=\"timeout\",xrootd_instance=~\"$instance\"}[$__rate_interval])) / clamp_min(sum(rate(xrootd_openverify_queue_wait_seconds_count{result=\"timeout\",xrootd_instance=~\"$instance\"}[$__rate_interval])), 1e-9)",
+          "legendFormat": "timeout",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
     }
   ],
   "refresh": "30s",
@@ -872,6 +940,30 @@
           "value": "$__all"
         },
         "options": []
+      },
+      {
+        "name": "delay_outcome",
+        "label": "Delay outcome",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(xrootd_openverify_redirect_delay_seconds_count{xrootd_instance=~\"$instance\"}, outcome)",
+        "query": {
+          "query": "label_values(xrootd_openverify_redirect_delay_seconds_count{xrootd_instance=~\"$instance\"}, outcome)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "sort": 1
       }
     ]
   },
