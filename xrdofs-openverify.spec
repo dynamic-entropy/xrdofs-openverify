@@ -1,6 +1,8 @@
+%{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
+
 Name:           xrdofs-openverify
 Version:        0.5.8
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
 License:        MIT
@@ -14,7 +16,7 @@ BuildRequires:  xrootd-server-devel >= 6.0.0
 BuildRequires:  libcurl-devel
 BuildRequires:  nlohmann-json-devel
 
-Requires:       xrootd-server%{?_isa} >= 6.0.0
+Requires:       xrootd-server%{?_isa} >= %{xrootd_min_evr}
 Requires:       libcurl%{?_isa}
 Requires(post): systemd
 
@@ -55,6 +57,10 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Sat Nov 28 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.8-2
+- Runtime xrootd floor comes from xrootd_min_evr so a CI build can refuse
+  servers older than the xrootd it was compiled against.
+
 * Sat Nov 28 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.8-1
 - On upgrade, try-restart each xrootd instance whose config loads libXrdOfsOpenVerify.
 
