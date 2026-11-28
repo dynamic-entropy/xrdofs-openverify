@@ -232,6 +232,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         m_log.Emsg(" INFO", "openverify skip write/create", fileName ? fileName : "");
         return m_wrapped->open(fileName, openMode, createMode, client, opaque);
     }
+    m_metrics.RecordOpenStarted();
 
     int rc = 0;
     std::string tried_hosts;  // hosts OpenVerify added this open; merged into cgi `tried=`
@@ -244,6 +245,8 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     bool accepted_from_rucio = false;
     bool accepted_from_xrootd = false;
     bool accepted_from_skip = false;
+    // verified | cache | unverified. xrootd/skip ignore this (passthrough).
+    const char* accept_kind = "unverified";
     bool after_rucio_exhaust = false;
     std::unordered_set<std::string> rucio_host_index;
     std::string rucio_host_list;
@@ -373,13 +376,16 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                         if (verify_result.IsOK()) {
                             accepted = true;
                             accepted_from_rucio = true;
+                            accept_kind = "verified";
                             // Keep Rucio gateway redirect already in error (no DIRECT_SERVER rewrite).
                             m_log.Emsg(" INFO", "openverify succeeded (rucio) for", key.c_str());
                         } else if (IsQueueCapacityReject(verify_result)) {
                             // Global FIFO congestion: do not tried= / EWMA / negative-cache this site.
                             // Pass through the current Rucio redirect; attempt index stays this replica.
+                            // Not a verified accept — disposition stays unverified.
                             accepted = true;
                             accepted_from_rucio = true;
+                            accept_kind = "unverified";
                             m_log.Emsg(" INFO", "openverify queue congested after requeue; passing through (rucio)",
                                        key.c_str());
                         } else if (IsHostInflightBusy(verify_result)) {
@@ -398,6 +404,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                         hop.CacheHitPositive();
                         accepted = true;
                         accepted_from_rucio = true;
+                        accept_kind = "cache";
                         m_log.Emsg(" INFO", "openverify succeeded (rucio cached) for", key.c_str());
                         break;
                     case OpenVerifyCache::Status::Negative:
@@ -451,6 +458,22 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         retry = false;
     }
 
+    auto noteTerminal = [&](OpenVerifyFinish finish) {
+        const OpenVerifyTerminal term = ClassifyOpenTerminal(finish, accepted_from_rucio, accepted_from_xrootd,
+                                                             accepted_from_skip, accept_kind, m_observe, retry_count,
+                                                             max_retries);
+        m_metrics.RecordOpenOutcome(term.outcome);
+        if (term.record_retry_exhausted) m_metrics.RecordOpenRetryExhausted();
+        if (term.record_location) m_metrics.RecordLocationSource(term.source, term.disposition);
+        if (term.record_accept) {
+            const int attempt = accepted_from_rucio                            ? rucio_sites_tried
+                                : (accepted_from_xrootd || accepted_from_skip) ? 1
+                                                                               : cmsd_sites_tried;
+            m_metrics.RecordOpenAccepted(attempt, term.source, term.disposition);
+        }
+        if (term.record_static_fallback) m_metrics.RecordStaticFallback("transit");
+    };
+
     while (retry && retry_count < max_retries) {
         // if max_retries exhausts and open_verify fail on all of them
         // currently we return the last redirect, thus only performing a best effort verify
@@ -472,6 +495,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         // stall duration and prevents the client/bridge from owning the delay.
         if (rc > 0) {
             m_metrics.RecordCmsdStall(rc);
+            noteTerminal(OpenVerifyFinish::Stall);
             const std::string msg = std::string("path=") + pathStr + " sec=" + std::to_string(rc);
             m_log.Emsg(" INFO", "openverify cmsd stall", msg.c_str());
             return rc;
@@ -606,6 +630,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 if (verify_result.IsOK()) {
                     accepted = true;
                     accepted_from_rucio = false;
+                    accept_kind = "verified";
                     retry = false;
                     m_log.Emsg(" INFO", "openverify succeeded for", key.c_str());
                     if (after_rucio_exhaust) {
@@ -619,14 +644,16 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                     }
                 } else if (IsQueueCapacityReject(verify_result)) {
                     // Global FIFO congestion: do not tried= / EWMA this site. Pass through
-                    // the current cmsd redirect; accepted attempt stays this cmsd hop.
+                    // the current cmsd redirect. Not a verified accept.
                     accepted = true;
                     accepted_from_rucio = false;
+                    accept_kind = "unverified";
                     retry = false;
                     m_log.Emsg(" INFO", "openverify queue congested after requeue; passing through", key.c_str());
                 } else if (IsCleartextBearerReject(verify_result)) {
                     accepted = true;
                     accepted_from_rucio = false;
+                    accept_kind = "unverified";
                     retry = false;
                     m_log.Emsg(" WARN", "openverify refusing cleartext bearer probe; passing through", key.c_str());
                 } else if (IsHostInflightBusy(verify_result)) {
@@ -642,6 +669,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 hop.CacheHitPositive();
                 accepted = true;
                 accepted_from_rucio = false;
+                accept_kind = "cache";
                 m_log.Emsg(" INFO", "openverify succeeded (cached) for", key.c_str());
                 if (after_rucio_exhaust) {
                     RecordCmsdAfterRucioExhaust(m_metrics, m_log, pathStr, hostStr, portVal, rucio_host_index,
@@ -658,31 +686,26 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         }
     }
 
+    OpenVerifyFinish finish = OpenVerifyFinish::Other;
     if (accepted) {
-        const char* source = accepted_from_rucio     ? "rucio"
-                             : accepted_from_xrootd  ? "xrootd"
-                             : accepted_from_skip    ? "skip"
-                                                     : "cmsd";
-        const int attempt = accepted_from_rucio                              ? rucio_sites_tried
-                            : (accepted_from_xrootd || accepted_from_skip)   ? 1
-                                                                             : cmsd_sites_tried;
-        m_metrics.RecordOpenAccepted(attempt, source);
-        m_metrics.RecordLocationSource(source);
-        if (accepted_from_xrootd) {
-            m_metrics.RecordStaticFallback("transit");
-        }
-        if (accepted_from_rucio) {
-            rc = SFS_REDIRECT;
-        }
-    } else if (!m_observe && rc == SFS_REDIRECT && retry_count >= max_retries) {
-        // Enforce only: the retry budget was fully spent with no accept.
-        // Observe uses max_retries=1 and must not record exhausted — that would
-        // just mean "first candidate failed verify" while still returning it.
-        m_metrics.RecordOpenRetryExhausted();
+        finish = OpenVerifyFinish::Accepted;
+    } else if (rc == SFS_REDIRECT) {
+        finish = OpenVerifyFinish::Redirect;
+    } else if (rc == SFS_ERROR) {
+        finish = OpenVerifyFinish::Error;
+    } else if (rc == SFS_OK) {
+        finish = OpenVerifyFinish::Ok;
+    } else if (rc > 0) {
+        finish = OpenVerifyFinish::Stall;
+    }
+    noteTerminal(finish);
+    if (accepted && accepted_from_rucio) {
+        rc = SFS_REDIRECT;
+    } else if (!accepted && !m_observe && rc == SFS_REDIRECT && retry_count >= max_retries) {
         std::string msg = std::string("path=") + pathStr + " last=" + HostPortFromErrInfo(error);
         appendTriedLog(msg);
         m_log.Emsg(" WARN", "openverify cmsd_exhausted", msg.c_str());
-    } else if (m_observe && rc == SFS_REDIRECT && !accepted) {
+    } else if (!accepted && m_observe && rc == SFS_REDIRECT) {
         const std::string msg = std::string("path=") + pathStr + " host=" + HostPortFromErrInfo(error);
         m_log.Emsg(" INFO", "openverify observe passthrough", msg.c_str());
     }

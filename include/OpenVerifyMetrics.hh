@@ -14,6 +14,29 @@
 
 class OpenVerifyHostReliability;
 
+// How open() finished. Stall is a cmsd SFS_STALL return. Redirect is SFS_REDIRECT with no accept.
+// Error / Ok / Other are the remaining non-accept returns (SFS_ERROR, SFS_OK, anything else).
+enum class OpenVerifyFinish : int { Stall, Accepted, Redirect, Error, Ok, Other };
+
+// One open() produces exactly one of these. record_accept is false for unverified
+// pass-through (queue congestion, cleartext bearer, unparsed URL): the client still
+// receives that redirect, but it is not a verified or positive-cache accept.
+struct OpenVerifyTerminal {
+    const char* outcome;
+    const char* source;
+    const char* disposition;
+    bool record_accept;
+    bool record_location;
+    bool record_retry_exhausted;
+    bool record_static_fallback;
+};
+
+// accept_kind is "verified", "cache", or "unverified" when finish==Accepted on the
+// rucio/cmsd path. Null and any other string are unverified. from_xrootd / from_skip
+// ignore accept_kind (disposition passthrough).
+OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio, bool from_xrootd, bool from_skip,
+                                       const char* accept_kind, bool observe, int retry_count, int max_retries);
+
 // In-memory counters for OpenVerify cache / verify runs; optional text file mirror (Prometheus text format).
 //
 // XRD_OPENVERIFY_METRICS_PATH: absolute path of the .prom file to write. For node_exporter, use
@@ -49,7 +72,8 @@ class OpenVerifyHostReliability;
 // verify-opens regional hops from the global host. See README.
 //
 // Static xrootd.redirect fallbacks (cms-xrd-transit.cern.ch) are accepted without
-// verify and counted as location_source=xrootd / static_fallback=transit.
+// verify and counted as location_source=xrootd,disposition=passthrough / static_fallback=transit.
+// Queue, cleartext, and unparsed pass-through use disposition=unverified and are not accepted_total.
 //
 // XRD_OPENVERIFY_VERIFY_TIMEOUT: outbound probe timeout in seconds (default 15).
 // FIFO wait defaults to twice that (30s); override with XRD_OPENVERIFY_QUEUE_TIMEOUT_MS.
@@ -130,16 +154,15 @@ class OpenVerifyMetrics {
     // No host label: stall is pre-redirect lookup delay.
     void RecordCmsdStall(int seconds);
 
-    // Open accepted a verified/cached-positive redirect after `attempt` candidate
-    // sites within `source` ("rucio", "cmsd", "xrootd", or "skip"). Counters are
-    // separate per source.
+    // Open accepted a checked redirect after `attempt` candidate sites within `source`
+    // ("rucio", "cmsd", "xrootd", or "skip"). disposition is verified | cache | passthrough.
+    // unverified (queue congestion, cleartext bearer, unparsed URL) is not an accept.
     // cmsd: which redirect candidate (1..kMaxCmsdAcceptAttempts) was accepted.
-    // rucio: which ordered PFN/replica (1..kMaxRucioReplicaLabel) passed verify;
+    // rucio: which ordered PFN/replica (1..kMaxRucioReplicaLabel) passed verify or cache;
     // overflow label is "N+" (CMS files do not have dozens of replicas).
-    // xrootd: static xrootd.redirect ENOENT fallback (attempt always 1).
-    // skip: XRD_OPENVERIFY_SKIP_PREFIX passthrough (attempt always 1; no verify).
+    // xrootd / skip: disposition passthrough, attempt always 1.
     // Observe: only replica/attempt 1.
-    void RecordOpenAccepted(int attempt, const std::string& source);
+    void RecordOpenAccepted(int attempt, const std::string& source, const std::string& disposition);
     // Static xrootd.redirect fallback accepted without verify (fallback=transit, …).
     void RecordStaticFallback(const std::string& fallback);
     // LFN matched XRD_OPENVERIFY_SKIP_PREFIX: cmsd locate, no Rucio, no verify.
@@ -168,8 +191,14 @@ class OpenVerifyMetrics {
     // After rucio exhaust, cmsd accepted: was that host already in the Rucio PFN list?
     // result: overlap | catalog_disagree (diagnostic; sum equals recovered).
     void RecordRucioCmsdCompare(const std::string& result);
+    // One plugin open() entered the verify path (not a write/create bypass).
+    void RecordOpenStarted();
+    // Terminal label for that open. Unknown labels count as other.
+    void RecordOpenOutcome(const std::string& outcome);
     // Accepted open locate path: rucio | cmsd | xrootd (static redirect fallback) | skip.
-    void RecordLocationSource(const std::string& source);
+    // disposition: verified | cache | unverified on rucio/cmsd; passthrough on xrootd/skip.
+    // unverified is a client redirect that did not pass verify or the positive cache.
+    void RecordLocationSource(const std::string& source, const std::string& disposition);
     // Wall time of one Rucio list_replicas (cache miss).
     void RecordLocateLatency(const std::string& source, double seconds);
     // After one Rucio HTTP transfer: easy-handle reuse + TCP reuse (CURLINFO_NUM_CONNECTS==0).
@@ -280,7 +309,8 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_redirects_avoided_host_busy{0};
     std::atomic<uint64_t> m_cmsd_stall_events{0};
     std::atomic<uint64_t> m_cmsd_stall_seconds_sum{0};
-    std::atomic<uint64_t> m_accepted_cmsd_by_attempt[kMaxCmsdAcceptAttempts]{};
+    std::atomic<uint64_t> m_accepted_cmsd_verified[kMaxCmsdAcceptAttempts]{};
+    std::atomic<uint64_t> m_accepted_cmsd_cache[kMaxCmsdAcceptAttempts]{};
     std::atomic<uint64_t> m_accepted_xrootd{0};
     std::atomic<uint64_t> m_accepted_skip{0};
     std::atomic<uint64_t> m_static_fallback_transit{0};
@@ -300,10 +330,17 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_rucio_exhausted_recovered{0};
     std::atomic<uint64_t> m_rucio_cmsd_compare_overlap{0};
     std::atomic<uint64_t> m_rucio_cmsd_compare_catalog_disagree{0};
-    std::atomic<uint64_t> m_location_source_rucio{0};
-    std::atomic<uint64_t> m_location_source_cmsd{0};
-    std::atomic<uint64_t> m_location_source_xrootd{0};
-    std::atomic<uint64_t> m_location_source_skip{0};
+    std::atomic<uint64_t> m_opens{0};
+    std::atomic<uint64_t> m_loc_rucio_verified{0};
+    std::atomic<uint64_t> m_loc_rucio_cache{0};
+    std::atomic<uint64_t> m_loc_rucio_unverified{0};
+    std::atomic<uint64_t> m_loc_cmsd_verified{0};
+    std::atomic<uint64_t> m_loc_cmsd_cache{0};
+    std::atomic<uint64_t> m_loc_cmsd_unverified{0};
+    std::atomic<uint64_t> m_loc_xrootd_passthrough{0};
+    std::atomic<uint64_t> m_loc_skip_passthrough{0};
+    static constexpr int kOpenOutcomeCount = 14;
+    std::atomic<uint64_t> m_open_outcome[kOpenOutcomeCount]{};
     std::atomic<uint64_t> m_rucio_curl_tcp_reused{0};
     std::atomic<uint64_t> m_rucio_curl_tcp_new{0};
     std::atomic<uint64_t> m_rucio_curl_handle_reused{0};
@@ -349,5 +386,9 @@ class OpenVerifyMetrics {
 
     // Rucio: replica index in try-order that passed verify → count (N or kMaxRucioReplicaLabel).
     mutable std::mutex m_rucio_accept_mtx;
-    std::unordered_map<int, uint64_t> m_accepted_rucio_by_replica;
+    struct RucioAcceptCounts {
+        uint64_t verified{0};
+        uint64_t cache{0};
+    };
+    std::unordered_map<int, RucioAcceptCounts> m_accepted_rucio_by_replica;
 };
