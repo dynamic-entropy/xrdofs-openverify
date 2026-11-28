@@ -331,7 +331,6 @@ jobs:
             echo "failed to enable CRB" >&2
             exit 1
           }
-          dnf install -y curl ca-certificates
           curl -fsSL -o /tmp/RPM-GPG-KEY-xrootd \
             https://xrootd.web.cern.ch/repo/RPM-GPG-KEY.txt
           rpm --import /tmp/RPM-GPG-KEY-xrootd
@@ -344,6 +343,7 @@ jobs:
           repo_gpgcheck=0
           gpgkey=https://xrootd.web.cern.ch/repo/RPM-GPG-KEY.txt
           EOF
+          dnf install -y epel-release
           dnf install -y \
             git \
             cmake \
