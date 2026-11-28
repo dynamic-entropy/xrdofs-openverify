@@ -27,6 +27,6 @@ git archive --format=tar.gz --prefix="${OV_NAME}-${OV_VERSION}/" \
 cp "${OV_SPEC}" "${SPEC_DIR}/"
 
 echo "==> Building ${OV_SPEC} ..."
-rpmbuild -ba "${SPEC_DIR}/${OV_SPEC}"
+rpmbuild -ba "${SPEC_DIR}/${OV_SPEC}" "$@"
 
 echo "Built RPMs under $(rpm -E '%{_rpmdir}')"
