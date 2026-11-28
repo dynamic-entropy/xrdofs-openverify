@@ -1,0 +1,554 @@
+# Publish the previous-minor OpenVerify RPM for el9 and el10.
+# Latest-xrootd builds are compile gates; their RPMs are not uploaded.
+# xrootd versions are read from the CERN stable repo at runtime.
+
+name: Publish RPM
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+    paths:
+      - xrdofs-openverify.spec
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Version or Release changed
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'push'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether this run publishes
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            echo "workflow_dispatch: publishing"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "${EVENT_NAME}" != "push" ]]; then
+            echo "unexpected event ${EVENT_NAME}" >&2
+            exit 1
+          fi
+          if [[ -z "${BEFORE}" || "${BEFORE}" =~ ^0+$ ]]; then
+            echo "no previous commit; publishing"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "before SHA ${BEFORE} is not in the checkout; publishing"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          spec_lines() {
+            git show "$1:xrdofs-openverify.spec" | awk '
+              /^Version:/ && !seen_v { v = $0; seen_v = 1 }
+              /^Release:/ && !seen_r { r = $0; seen_r = 1 }
+              END {
+                if (!seen_v || !seen_r) exit 2
+                print v
+                print r
+              }
+            '
+          }
+          if ! old=$(spec_lines "${BEFORE}"); then
+            echo "could not read Version/Release from ${BEFORE}" >&2
+            exit 1
+          fi
+          if ! new=$(spec_lines "${AFTER}"); then
+            echo "could not read Version/Release from ${AFTER}" >&2
+            exit 1
+          fi
+          echo "previous Version/Release lines:"
+          printf '%s\n' "${old}"
+          echo "current Version/Release lines:"
+          printf '%s\n' "${new}"
+          if [[ "${old}" == "${new}" ]]; then
+            echo "Version and Release lines unchanged; not publishing"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Version or Release line changed; publishing"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  resolve:
+    name: Resolve xrootd versions
+    runs-on: ubuntu-latest
+    needs: gate
+    if: needs.gate.outputs.publish == 'true'
+    outputs:
+      el9_latest_nevr: ${{ steps.resolve.outputs.el9_latest_nevr }}
+      el9_previous_nevr: ${{ steps.resolve.outputs.el9_previous_nevr }}
+      el9_previous_version: ${{ steps.resolve.outputs.el9_previous_version }}
+      el10_latest_nevr: ${{ steps.resolve.outputs.el10_latest_nevr }}
+      el10_previous_nevr: ${{ steps.resolve.outputs.el10_previous_nevr }}
+      el10_previous_version: ${{ steps.resolve.outputs.el10_previous_version }}
+    steps:
+      - name: Resolve latest and previous minor
+        id: resolve
+        run: |
+          set -euo pipefail
+          # ---BEGIN resolve-xrootd---
+          resolve_xrootd() {
+            local el="$1"
+            local src="$2"
+            local html
+            if [[ ! "$el" =~ ^[0-9]+$ ]]; then
+              echo "bad el ${el}" >&2
+              return 1
+            fi
+            if [[ "$src" =~ ^https?:// ]]; then
+              html=$(curl -fsSL --retry 3 --retry-delay 2 "$src")
+            else
+              html=$(<"$src")
+            fi
+
+            local -a keys=()
+            local -A nevr_of=()
+            local -A ver_of=()
+            local href file nevr rest version release key
+
+            while IFS= read -r href; do
+              [[ -n "$href" ]] || continue
+              href=${href#href=\"}
+              href=${href%\"}
+              file=$(basename "$href")
+              [[ "$file" =~ ^xrootd-server-devel-[0-9].*\.el${el}\.x86_64\.rpm$ ]] || continue
+              nevr="${file%.rpm}"
+              rest="${nevr#xrootd-server-devel-}"
+              rest="${rest%.x86_64}"
+              version="${rest%-*}"
+              release="${rest#"${version}-"}"
+              [[ -n "$version" && -n "$release" && "$version" != "$rest" ]] || continue
+              [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || continue
+              key="${version}-${release}"
+              if [[ -z "${nevr_of[$key]+x}" ]]; then
+                keys+=("$key")
+              fi
+              nevr_of["$key"]="$nevr"
+              ver_of["$key"]="$version"
+            done < <(printf '%s\n' "$html" | grep -oE 'href="[^"]+"' || true)
+
+            if ((${#keys[@]} == 0)); then
+              echo "el${el}: no xrootd-server-devel packages at ${src}" >&2
+              return 1
+            fi
+
+            local latest_key latest_version latest_nevr
+            latest_key=$(printf '%s\n' "${keys[@]}" | LC_ALL=C sort -V | tail -n 1)
+            latest_version="${ver_of[$latest_key]}"
+            latest_nevr="${nevr_of[$latest_key]}"
+
+            local major minor
+            IFS=. read -r major minor _ <<<"$latest_version"
+            if [[ ! "$major" =~ ^[0-9]+$ || ! "$minor" =~ ^[0-9]+$ ]]; then
+              echo "el${el}: cannot parse version ${latest_version}" >&2
+              return 1
+            fi
+            if ((10#$minor == 0)); then
+              echo "el${el}: latest ${latest_version} has no previous minor" >&2
+              return 1
+            fi
+            local prev_mm="${major}.$((10#$minor - 1))"
+
+            local -a prev_keys=()
+            local k v
+            for k in "${keys[@]}"; do
+              v="${ver_of[$k]}"
+              if [[ "$v" == "$prev_mm" || "$v" == "$prev_mm".* ]]; then
+                prev_keys+=("$k")
+              fi
+            done
+            if ((${#prev_keys[@]} == 0)); then
+              echo "el${el}: latest ${latest_version} but no ${prev_mm} xrootd-server-devel; not falling through" >&2
+              return 1
+            fi
+
+            local prev_key prev_version prev_nevr
+            prev_key=$(printf '%s\n' "${prev_keys[@]}" | LC_ALL=C sort -V | tail -n 1)
+            prev_version="${ver_of[$prev_key]}"
+            prev_nevr="${nevr_of[$prev_key]}"
+            if [[ ! "$prev_version" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+              echo "el${el}: previous version ${prev_version} is not a version" >&2
+              return 1
+            fi
+            if [[ ! "$latest_nevr" =~ ^xrootd-server-devel-[0-9][A-Za-z0-9._+-]*\.x86_64$ ]]; then
+              echo "el${el}: bad latest NEVRA ${latest_nevr}" >&2
+              return 1
+            fi
+            if [[ ! "$prev_nevr" =~ ^xrootd-server-devel-[0-9][A-Za-z0-9._+-]*\.x86_64$ ]]; then
+              echo "el${el}: bad previous NEVRA ${prev_nevr}" >&2
+              return 1
+            fi
+
+            printf 'latest_version=%s\n' "$latest_version"
+            printf 'latest_nevr=%s\n' "$latest_nevr"
+            printf 'previous_version=%s\n' "$prev_version"
+            printf 'previous_nevr=%s\n' "$prev_nevr"
+          }
+          # ---END resolve-xrootd---
+
+          load_el() {
+            local el="$1"
+            local url="https://xrootd.web.cern.ch/repo/stable/el${el}/x86_64/"
+            local out line key val
+            if ! out=$(resolve_xrootd "$el" "$url"); then
+              exit 1
+            fi
+            printf '%s\n' "$out" >&2
+            declare -A f=()
+            while IFS= read -r line; do
+              [[ -n "$line" ]] || continue
+              key=${line%%=*}
+              val=${line#*=}
+              f["$key"]=$val
+            done <<<"$out"
+            for key in latest_version latest_nevr previous_version previous_nevr; do
+              if [[ -z "${f[$key]:-}" ]]; then
+                echo "el${el}: resolver omitted ${key}" >&2
+                exit 1
+              fi
+            done
+            export "EL${el}_LATEST_VERSION=${f[latest_version]}"
+            export "EL${el}_LATEST_NEVR=${f[latest_nevr]}"
+            export "EL${el}_PREVIOUS_VERSION=${f[previous_version]}"
+            export "EL${el}_PREVIOUS_NEVR=${f[previous_nevr]}"
+          }
+
+          load_el 9
+          load_el 10
+          {
+            echo "el9_latest_nevr=${EL9_LATEST_NEVR}"
+            echo "el9_previous_nevr=${EL9_PREVIOUS_NEVR}"
+            echo "el9_previous_version=${EL9_PREVIOUS_VERSION}"
+            echo "el10_latest_nevr=${EL10_LATEST_NEVR}"
+            echo "el10_previous_nevr=${EL10_PREVIOUS_NEVR}"
+            echo "el10_previous_version=${EL10_PREVIOUS_VERSION}"
+          } >> "$GITHUB_OUTPUT"
+          echo "el9 latest ${EL9_LATEST_NEVR} previous ${EL9_PREVIOUS_VERSION} (${EL9_PREVIOUS_NEVR})"
+          echo "el10 latest ${EL10_LATEST_NEVR} previous ${EL10_PREVIOUS_VERSION} (${EL10_PREVIOUS_NEVR})"
+
+  build:
+    name: el${{ matrix.el }} ${{ matrix.track }}
+    runs-on: ubuntu-latest
+    needs: [gate, resolve]
+    if: needs.gate.outputs.publish == 'true' && needs.resolve.result == 'success'
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - el: "9"
+            image: "almalinux:9"
+            track: latest
+            publish: false
+          - el: "9"
+            image: "almalinux:9"
+            track: previous
+            publish: true
+          - el: "10"
+            image: "almalinux:10"
+            track: latest
+            publish: false
+          - el: "10"
+            image: "almalinux:10"
+            track: previous
+            publish: true
+    env:
+      EL: ${{ matrix.el }}
+      TRACK: ${{ matrix.track }}
+      EL9_LATEST_NEVR: ${{ needs.resolve.outputs.el9_latest_nevr }}
+      EL9_PREVIOUS_NEVR: ${{ needs.resolve.outputs.el9_previous_nevr }}
+      EL9_PREVIOUS_VERSION: ${{ needs.resolve.outputs.el9_previous_version }}
+      EL10_LATEST_NEVR: ${{ needs.resolve.outputs.el10_latest_nevr }}
+      EL10_PREVIOUS_NEVR: ${{ needs.resolve.outputs.el10_previous_nevr }}
+      EL10_PREVIOUS_VERSION: ${{ needs.resolve.outputs.el10_previous_version }}
+    steps:
+      - name: Install git, pinned xrootd, and build requirements
+        run: |
+          set -euo pipefail
+          case "${TRACK}" in
+            latest) nevr_ref="EL${EL}_LATEST_NEVR" ;;
+            previous) nevr_ref="EL${EL}_PREVIOUS_NEVR" ;;
+            *) echo "unknown track ${TRACK}" >&2; exit 1 ;;
+          esac
+          XROOTD_NEVR="${!nevr_ref}"
+          ver_ref="EL${EL}_PREVIOUS_VERSION"
+          # Latest and previous builds both require the previous minor.
+          XROOTD_MIN_EVR="${!ver_ref}"
+          {
+            echo "XROOTD_NEVR=${XROOTD_NEVR}"
+            echo "XROOTD_MIN_EVR=${XROOTD_MIN_EVR}"
+            echo "XROOTD_TRACK=${TRACK}"
+          } >> "$GITHUB_ENV"
+          [[ -n "${XROOTD_NEVR}" && -n "${XROOTD_MIN_EVR}" ]] || {
+            echo "missing resolved xrootd version for el${EL} ${TRACK}" >&2
+            exit 1
+          }
+          [[ "${XROOTD_NEVR}" == *.el${EL}.x86_64 ]] || {
+            echo "NEVRA ${XROOTD_NEVR} is not el${EL} x86_64" >&2
+            exit 1
+          }
+          [[ "${XROOTD_MIN_EVR}" =~ ^[0-9]+(\.[0-9]+)+$ ]] || {
+            echo "xrootd_min_evr ${XROOTD_MIN_EVR} is not a version" >&2
+            exit 1
+          }
+          crb=/etc/yum.repos.d/almalinux-crb.repo
+          [[ -f "${crb}" ]] || {
+            echo "missing ${crb}" >&2
+            exit 1
+          }
+          awk '
+            /^\[/ { sec = $0 }
+            sec == "[crb]" && /^enabled[[:space:]]*=/ { print "enabled=1"; next }
+            { print }
+          ' "${crb}" > "${crb}.tmp"
+          mv "${crb}.tmp" "${crb}"
+          grep -q '^enabled=1$' "${crb}" || {
+            echo "failed to enable CRB" >&2
+            exit 1
+          }
+          dnf install -y curl ca-certificates
+          curl -fsSL -o /tmp/RPM-GPG-KEY-xrootd \
+            https://xrootd.web.cern.ch/repo/RPM-GPG-KEY.txt
+          rpm --import /tmp/RPM-GPG-KEY-xrootd
+          cat > /etc/yum.repos.d/xrootd-stable.repo <<EOF
+          [xrootd-stable]
+          name=XRootD Stable EL${EL}
+          baseurl=https://xrootd.web.cern.ch/repo/stable/el${EL}/x86_64
+          enabled=1
+          gpgcheck=1
+          repo_gpgcheck=0
+          gpgkey=https://xrootd.web.cern.ch/repo/RPM-GPG-KEY.txt
+          EOF
+          dnf install -y \
+            git \
+            cmake \
+            gcc-c++ \
+            make \
+            libcurl-devel \
+            nlohmann-json-devel \
+            rpm-build \
+            rpmdevtools \
+            "${XROOTD_NEVR}"
+          got=$(rpm -q xrootd-server-devel)
+          [[ "${got}" == "${XROOTD_NEVR}" ]] || {
+            echo "installed ${got}, wanted ${XROOTD_NEVR}" >&2
+            exit 1
+          }
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build RPM
+        run: |
+          set -euo pipefail
+          echo "track ${XROOTD_TRACK}: ${XROOTD_NEVR}; xrootd_min_evr ${XROOTD_MIN_EVR}"
+          ./build-all-rpms.sh --define "xrootd_min_evr ${XROOTD_MIN_EVR}"
+
+      - name: Select main RPM
+        id: rpm
+        if: matrix.publish == true
+        run: |
+          set -euo pipefail
+          rpmdir="$(rpm -E '%{_rpmdir}')/x86_64"
+          shopt -s nullglob
+          files=( "${rpmdir}"/xrdofs-openverify-[0-9]*.rpm )
+          if (( ${#files[@]} != 1 )); then
+            echo "expected one main RPM in ${rpmdir}, found ${#files[@]}" >&2
+            ls -la "${rpmdir}" >&2 || true
+            exit 1
+          fi
+          mkdir -p "${GITHUB_WORKSPACE}/rpm-out"
+          cp -f "${files[0]}" "${GITHUB_WORKSPACE}/rpm-out/"
+          echo "path=${GITHUB_WORKSPACE}/rpm-out/$(basename "${files[0]}")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload previous-minor RPM
+        if: matrix.publish == true
+        uses: actions/upload-artifact@v7
+        with:
+          name: openverify-el${{ matrix.el }}
+          path: ${{ steps.rpm.outputs.path }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish to GitHub Pages
+    runs-on: ubuntu-latest
+    needs: [gate, build]
+    if: needs.gate.outputs.publish == 'true' && needs.build.result == 'success'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Install createrepo_c
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y createrepo-c zstd xz-utils bzip2
+
+      - name: Download previous-minor RPMs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: openverify-el*
+          path: incoming
+          merge-multiple: false
+
+      - name: Merge with the live Pages repo
+        run: |
+          set -euo pipefail
+          # ---BEGIN merge-pages---
+          merge_el() {
+            local el="$1"
+            local src="$2"
+            local dest="$3"
+            local base="${4:-https://dynamic-entropy.github.io/xrdofs-openverify/el${el}/x86_64}"
+            local tmp code primary href bn
+            local -a incoming=()
+
+            [[ "$el" =~ ^[0-9]+$ ]] || { echo "bad el ${el}" >&2; return 1; }
+            mkdir -p "$dest"
+            tmp=$(mktemp -d)
+
+            code=$(curl -sS -L --retry 3 --retry-delay 2 \
+              -o "${tmp}/repomd.xml" -w '%{http_code}' \
+              "${base%/}/repodata/repomd.xml" || true)
+            if [[ "$code" == "404" ]]; then
+              echo "el${el}: no existing repo (HTTP 404); starting new"
+            elif [[ "$code" != "200" ]]; then
+              echo "el${el}: unexpected HTTP ${code:-curl-failed} for ${base}/repodata/repomd.xml" >&2
+              rm -rf "$tmp"
+              return 1
+            else
+              primary=$(python3 - "${tmp}/repomd.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          ns = "http://linux.duke.edu/metadata/repo"
+          nodes = list(root.findall(f"{{{ns}}}data")) or list(root.findall("data"))
+          href = None
+          for data in nodes:
+              if data.get("type") != "primary":
+                  continue
+              loc = data.find(f"{{{ns}}}location")
+              if loc is None:
+                  loc = data.find("location")
+              if loc is None or not loc.get("href"):
+                  sys.exit("primary location missing")
+              href = loc.get("href")
+              break
+          if not href:
+              sys.exit("repomd has no primary metadata")
+          print(href)
+          PY
+          )
+              curl -fsSL --retry 3 --retry-delay 2 \
+                -o "${tmp}/primary.packed" "${base%/}/${primary#/}"
+              case "$primary" in
+                *.gz) gzip -dc "${tmp}/primary.packed" > "${tmp}/primary.xml" ;;
+                *.zst) zstd -dc "${tmp}/primary.packed" > "${tmp}/primary.xml" ;;
+                *.xz) xz -dc "${tmp}/primary.packed" > "${tmp}/primary.xml" ;;
+                *.bz2) bzip2 -dc "${tmp}/primary.packed" > "${tmp}/primary.xml" ;;
+                *.xml) cp "${tmp}/primary.packed" "${tmp}/primary.xml" ;;
+                *)
+                  echo "el${el}: unsupported primary metadata ${primary}" >&2
+                  rm -rf "$tmp"
+                  return 1
+                  ;;
+              esac
+              while IFS= read -r href; do
+                [[ -n "$href" ]] || continue
+                bn=$(basename "$href")
+                echo "el${el}: keep ${bn}"
+                curl -fsSL --retry 3 --retry-delay 2 \
+                  -o "${dest}/${bn}" "${base%/}/${href#/}"
+              done < <(python3 - "${tmp}/primary.xml" <<'PY'
+          import os
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          ns = "http://linux.duke.edu/metadata/common"
+          nodes = list(root.findall(f"{{{ns}}}package")) or list(root.findall("package"))
+          pat = re.compile(r"xrdofs-openverify-[0-9].*\.rpm\Z")
+          for pkg in nodes:
+              name = pkg.find(f"{{{ns}}}name")
+              if name is None:
+                  name = pkg.find("name")
+              loc = pkg.find(f"{{{ns}}}location")
+              if loc is None:
+                  loc = pkg.find("location")
+              if name is None or loc is None or name.text != "xrdofs-openverify":
+                  continue
+              href = loc.get("href") or ""
+              if not pat.fullmatch(os.path.basename(href)):
+                  continue
+              print(href)
+          PY
+          )
+            fi
+
+            shopt -s nullglob
+            incoming=( "${src}"/xrdofs-openverify-[0-9]*.rpm )
+            if ((${#incoming[@]} != 1)); then
+              echo "el${el}: expected one new RPM in ${src}, found ${#incoming[@]}" >&2
+              rm -rf "$tmp"
+              return 1
+            fi
+            bn=$(basename "${incoming[0]}")
+            [[ "$bn" == *".el${el}."* ]] || {
+              echo "el${el}: ${bn} is not an el${el} package" >&2
+              rm -rf "$tmp"
+              return 1
+            }
+            cp -f "${incoming[0]}" "${dest}/${bn}"
+            find "$dest" -maxdepth 1 -type f -name 'xrdofs-openverify-debug*' -delete
+            createrepo_c --update "$dest"
+            [[ -f "${dest}/repodata/repomd.xml" ]] || {
+              echo "el${el}: createrepo_c wrote no repomd.xml" >&2
+              rm -rf "$tmp"
+              return 1
+            }
+            if find "$dest" -maxdepth 1 -type f -name 'xrdofs-openverify-debug*' | grep -q .; then
+              echo "el${el}: debug package leaked into the repo" >&2
+              rm -rf "$tmp"
+              return 1
+            fi
+            rm -rf "$tmp"
+          }
+          # ---END merge-pages---
+
+          merge_el 9 incoming/openverify-el9 site/el9/x86_64
+          merge_el 10 incoming/openverify-el10 site/el10/x86_64
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
