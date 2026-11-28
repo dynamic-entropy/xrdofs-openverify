@@ -365,7 +365,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # The checkout is not owned by the container user, so git archive
+      # refuses it as a dubious repository. This job is ephemeral.
       - name: Build RPM
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: safe.directory
+          GIT_CONFIG_VALUE_0: "*"
         run: |
           set -euo pipefail
           echo "track ${XROOTD_TRACK}: ${XROOTD_NEVR}; xrootd_min_evr ${XROOTD_MIN_EVR}"
