@@ -12,7 +12,6 @@
 #include <unordered_map>
 
 #include "OpenVerifyCacheKey.hh"
-#include "OpenVerifyUrl.hh"
 #include "XrdCl/XrdClFile.hh"
 #include "XrdCl/XrdClStatus.hh"
 #include "XrdCl/XrdClURL.hh"
@@ -348,20 +347,6 @@ std::string ClassifyXrdClStatus(const XrdCl::Status& st) {
     return "xrdcl_error";
 }
 
-// Drop ?query so a bearer (authz=) or ztn path is not written to the daemon log.
-std::string ProbeUrlForLog(const std::string& url) { return OpenVerifyUrl::StripUrlQuery(url); }
-
-void LogXrdClProbeFail(XrdSysError& log, const char* stage, const std::string& url, const XrdCl::Status& st) {
-    const std::string line = std::string("reason=") + ClassifyXrdClStatus(st) + " stage=" + stage +
-                             " url=" + ProbeUrlForLog(url) + " " + st.ToString();
-    log.Emsg(" WARN", "openverify_probe", line.c_str());
-}
-
-void LogXrdClProbeFail(XrdSysError& log, const char* stage, const std::string& url, const char* reason) {
-    const std::string line = std::string("reason=") + reason + " stage=" + stage + " url=" + ProbeUrlForLog(url);
-    log.Emsg(" WARN", "openverify_probe", line.c_str());
-}
-
 // Sync XrdCl timeouts are uint16_t seconds on XRootD 5 and fit in that range on 6.
 uint16_t ProbeTimeout16(time_t seconds) {
     if (seconds <= 0) return 1;
@@ -375,20 +360,6 @@ size_t PathSepInVerifyKey(const std::string& key) {
     const auto scheme = key.find("://");
     const size_t from = (scheme == std::string::npos) ? 0 : scheme + 3;
     return key.find("//", from);
-}
-
-std::string HostPortFromVerifyKey(const std::string& key) {
-    const size_t sep = PathSepInVerifyKey(key);
-    std::string authority = (sep == std::string::npos) ? key : key.substr(0, sep);
-    const auto scheme = authority.find("://");
-    if (scheme != std::string::npos) authority = authority.substr(scheme + 3);
-    return authority;
-}
-
-std::string PathFromVerifyKey(const std::string& key) {
-    const size_t sep = PathSepInVerifyKey(key);
-    if (sep == std::string::npos) return key;
-    return key.substr(sep + 2);
 }
 
 bool KeyForcesHttp(const std::string& key) {
@@ -462,17 +433,9 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
     // still follow that redirect; this probe must not send the token in the clear.
     if (useHttp && haveToken && OpenVerifyKeyIsCleartextHttp(key)) {
         set_stage("credential_setup");
-        m_log.Emsg(" WARN", "openverify refusing cleartext bearer probe", key.c_str());
+        m_log.Emsg(" WARN", "openverify refusing cleartext bearer probe");
         return XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errInvalidArgs, 0, "openverify_cleartext_bearer"};
     }
-
-    const std::string hostPort = HostPortFromVerifyKey(key);
-    const std::string path = PathFromVerifyKey(key);
-
-    const char* credLabel =
-        haveToken ? "with token" : (haveServiceCert ? "with service cert" : "with default XrdCl credentials");
-    const std::string verifyMsg = std::string("openverify: verifying ") + path + " on " + hostPort + " " + credLabel;
-    m_log.Emsg(" INFO", verifyMsg.c_str());
 
     // Use XrdCl to open the file and read the first and last byte
     // If the read fails, return false
@@ -480,7 +443,7 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
     const auto slashPos = PathSepInVerifyKey(key);
     if (slashPos == std::string::npos || slashPos == 0) {
         set_stage("key");
-        m_log.Emsg(" WARN", "openverify invalid key (missing host/path):", key.c_str());
+        m_log.Emsg(" WARN", "openverify invalid key (missing host/path)");
         return XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errInvalidAddr, 0, "openverify_invalid_key"};
     }
 
@@ -491,7 +454,7 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
     if (!useHttp && haveToken) {
         if (!tokenFile.ok()) {
             set_stage("credential_setup");
-            m_log.Emsg(" WARN", "openverify could not create temp token file for", key.c_str());
+            m_log.Emsg(" ERROR", "openverify could not create temporary token file");
             return XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errOSError,
                                        static_cast<uint32_t>(tokenFile.err() != 0 ? tokenFile.err() : errno),
                                        "openverify_token_file_error"};
@@ -524,7 +487,6 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
     auto st = f.Open(url, XrdCl::OpenFlags::Read, XrdCl::Access::None, probe_timeout);
     if (!st.IsOK()) {
         set_stage("open");
-        LogXrdClProbeFail(m_log, "open", url, st);
         return XrdCl::XRootDStatus{st, ClassifyXrdClStatus(st)};
     }
 
@@ -540,11 +502,6 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
     st = f.Stat(false, statInfo, probe_timeout);
     if (!st.IsOK() || !statInfo) {
         set_stage("stat");
-        if (st.IsOK()) {
-            LogXrdClProbeFail(m_log, "stat", url, "openverify_stat_no_info");
-        } else {
-            LogXrdClProbeFail(m_log, "stat", url, st);
-        }
         delete statInfo;
         close_probe();
         if (st.IsOK()) {
@@ -560,7 +517,6 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
     if (size == 0) {
         // Empty file: treat as failure
         set_stage("empty_file");
-        LogXrdClProbeFail(m_log, "empty_file", url, "openverify_empty_file");
         close_probe();
         return XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errDataError, 0, "openverify_empty_file"};
     }
@@ -589,11 +545,9 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
     if (!st.IsOK() || got < totalLen) {
         set_stage("vector_read");
         if (st.IsOK()) {
-            LogXrdClProbeFail(m_log, "vector_read", url, "openverify_short_read");
             close_probe();
             return XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errDataError, 0, "openverify_short_read"};
         }
-        LogXrdClProbeFail(m_log, "vector_read", url, st);
         close_probe();
         return XrdCl::XRootDStatus{st, ClassifyXrdClStatus(st)};
     }

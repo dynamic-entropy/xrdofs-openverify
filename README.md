@@ -99,11 +99,11 @@ Ignore-prefix alone does **not** stop hammering. Put `/store/test/xrootd` on `SK
 
 1. **Inbound LFN is the wrapper.** `CmsLfnFromPath` takes the first `/store/`, so the path stays `/store/test/xrootd/<SITE>/store/mc/SAM/...`. The real DID is the inner `/store/mc/SAM/...`. Rucio `list_replicas` on the wrapper is empty or meaningless; each site wrapper is a distinct LFN.
 
-2. **Rucio list cache is `(lfn, scheme)`** on that inbound wrapped path. Every `/store/test/xrootd/<SITE>/...` is a separate empty entry. `rucio_empty` is also logged on cache **hits**. ETF hits every CMS site in parallel, so the LRU fills with unique keys instead of coalescing.
+2. **Rucio list cache is `(lfn, scheme)`** on that inbound wrapped path. Every `/store/test/xrootd/<SITE>/...` is a separate empty entry. ETF hits every CMS site in parallel, so the LRU fills with unique keys instead of coalescing.
 
-3. **Verify cache is `(host:port, path)`** with ~15s negative / 120s positive TTL. The path includes the site wrapper, so Wisconsin vs Nebraska vs CIEMAT are different keys for the same file. **Same-key repeats are cached:** one `(xrootd.unl.edu:1094, /store/test/xrootd/T2_US_Wisconsin/...)` is probed on miss, then negative for ~15s; 5Hz client retries of that exact key are `negative_cache` / single-flight, not 5 XrdCl opens per second. A 5Hz line at a regional (or on the `/store/test/xrootd` prefix) is **fan-out**: ETF opens every `<SITE>` wrapper in parallel; each wrapper is a different path and usually locates the **same** regional first. N site keys × ~1 probe per 15s is several Hz at UNL/FNAL. `rucio_empty` is also logged on list-cache hits, so that log rate is not REST QPS.
+3. **Verify cache is `(host:port, path)`** with ~15s negative / 120s positive TTL. The path includes the site wrapper, so Wisconsin vs Nebraska vs CIEMAT are different keys for the same file. **Same-key repeats are cached:** one `(xrootd.unl.edu:1094, /store/test/xrootd/T2_US_Wisconsin/...)` is probed on miss, then negative for ~15s; 5Hz client retries of that exact key are `negative_cache` / single-flight, not 5 XrdCl opens per second. A 5Hz line at a regional (or on the `/store/test/xrootd` prefix) is **fan-out**: ETF opens every `<SITE>` wrapper in parallel; each wrapper is a different path and usually locates the **same** regional first. N site keys × ~1 probe per 15s is several Hz at UNL/FNAL.
 
-4. **Quarantine runs before verify cache.** `AvoidSite` in the cmsd loop never consults the verify cache (`openverify skip quarantine`). A hot regional can be skipped on EWMA and still re-probed after cooldown.
+4. **Quarantine runs before verify cache.** `AvoidSite` in the cmsd loop never consults the verify cache. A hot regional can be skipped on EWMA and still re-probed after cooldown.
 
 5. **`tried=` dialect mismatch.** OpenVerify injects `host:port`; clients often send `+NNhostname`. cmsd frequently returns the **same regional** again (`ov_tried=unl,unl,unl`), so the 3-cap does not walk the tree.
 
@@ -132,52 +132,25 @@ What is wrong in the strategy for this namespace:
 
 `SKIP_PREFIX` restores vanilla AAA for this namespace: one cmsd open, pass the redirect, let the **client** walk regional → site, let **site TFC** strip the pin.
 
-Logs: `openverify skip_prefix reason=/store/test/xrootd host=… path=…`. Metrics: `location_source=skip`, `skip_prefix_total{reason=…}`.
+Use `skip_prefix_total{reason=…}` to count these requests.
 
-## Grepping xrootd.log
+## Daemon logging
 
-Failures, empty Rucio lists, exhaust, stalls, and skips are one greppable record each on the daemon log (`zgrep` rotated `xrootd.log-*.gz`):
+- INFO records startup configuration.
+- WARN identifies degraded operation, including Rucio service failures, refused
+  cleartext bearer probes, unexpected cmsd errors, exhausted cmsd retries and
+  fail-safe transitions.
+- ERROR identifies local failures such as an unavailable curl pool, inability
+  to create a token file or failure to allocate an underlying file.
+- XRootD debug mode (`XRDDEBUG` set) adds DEBUG records for failed probes
+  (`openverify_fail` with source, host, reason, path and stage), Rucio
+  candidate exhaustion, cmsd retries and ordinary ENOENT misses. Enable this
+  briefly for diagnosis since XRootD itself also emits detailed traces.
 
-```bash
-# Files with an empty Rucio replica list (no PFNs; cmsd fallback, not exhaust)
-grep 'openverify rucio_empty' /var/log/xrootd/fed/xrootd.log
-
-# LFNs skipped by XRD_OPENVERIFY_RUCIO_IGNORE_PREFIX (no Rucio REST call; cmsd still verified)
-grep 'openverify rucio_skipped' /var/log/xrootd/fed/xrootd.log
-#   result=skipped reason=/store/user path=/store/user/...
-
-# LFNs skipped by XRD_OPENVERIFY_SKIP_PREFIX (no Rucio, no verify; cmsd redirect passed through)
-grep 'openverify skip_prefix' /var/log/xrootd/fed/xrootd.log
-#   reason=/store/test/xrootd host=xrootd.unl.edu:1094 path=/store/test/xrootd/T2_US_Wisconsin/...
-
-# Rucio returned PFNs but none were accepted: LFN + catalog sites + per-host error
-grep 'openverify rucio_exhausted' /var/log/xrootd/fed/xrootd.log
-#   path=/store/... rucio=[host1:1094,host2:1094] errors=host1:1094=operation_expired,host2:1094=negative_cache
-#   client_tried= / ov_tried= are log-only; cgi sent downstream is still tried=
-
-# Site already in the client's tried= CGI (not an OpenVerify retry)
-grep 'openverify skip client_tried' /var/log/xrootd/fed/xrootd.log
-
-# cmsd retry: log splits origin; opaque still has one tried=
-grep 'openverify cmsd retry' /var/log/xrootd/fed/xrootd.log
-
-# Probe timeouts (Open / Stat / VectorRead of first+last byte)
-grep 'reason=operation_expired' /var/log/xrootd/fed/xrootd.log
-#   openverify_fail source=rucio host=... reason=operation_expired path=/store/... stage=open
-#   openverify_probe reason=operation_expired stage=open url=root://...
-
-# cmsd locate stall (client wait; includes path)
-grep 'openverify cmsd stall' /var/log/xrootd/fed/xrootd.log
-#   path=/store/... sec=5
-
-# cmsd locate returned an error instead of a redirect
-grep 'openverify cmsd_error' /var/log/xrootd/fed/xrootd.log
-
-# cmsd retry budget spent with no accepted site (enforce mode)
-grep 'openverify cmsd_exhausted' /var/log/xrootd/fed/xrootd.log
-```
-
-`errors=` on the exhaust line uses the same reason vocabulary as Prometheus (`operation_expired`, `not_found`, …) plus skip tags `tried`, `quarantine`, `host_busy`, `negative_cache`. Summary lines also print `client_tried=` (CGI the client sent) and `ov_tried=` (hosts OpenVerify added this open); downstream opaque is still a single merged `tried=`. Other Rucio lookup failures (auth/timeout/error) are `openverify rucio_lookup result=… path=…`. Prefix-skipped LFNs are `openverify rucio_skipped` (`reason=` is the matched ignore prefix) or `openverify skip_prefix` (matched `XRD_OPENVERIFY_SKIP_PREFIX`; no probe). Successful accepts are `openverify succeeded` (and `openverify: verifying` marks the start of a probe).
+Use the Prometheus counters for successes, cache hits, skipped requests,
+quarantine, queue pressure, stalls and lookup outcomes. A failed probe is
+counted once by the worker that issued it, including when other requests
+share its result.
 
 ## Metrics (Prometheus)
 
