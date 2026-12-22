@@ -48,8 +48,7 @@ void OpenVerifyFileSystem::Configure() {
         env->PutString("HttpClientKeyFile", m_ov_key);
     }
 
-    const std::string msg = std::string("openverify: service X.509 cert=") + m_ov_cert + " key=" + m_ov_key;
-    m_log.Emsg(" INFO", msg.c_str());
+    m_log.Emsg(" INFO", "openverify: service X.509 credentials configured");
 }
 
 OpenVerifyFileSystem::OpenVerifyFileSystem(XrdSfsFileSystem* nativeFS, XrdSysLogger* Logger, const char* configFn,
@@ -111,7 +110,7 @@ XrdSfsFile* OpenVerifyFileSystem::Wrap(std::unique_ptr<XrdSfsFile> f) {
 XrdSfsFile* OpenVerifyFileSystem::newFile(char* user, int monid) {
     std::unique_ptr<XrdSfsFile> f(m_next_sfs->newFile(user, monid));
     if (!f) {
-        m_log.Emsg(" WARN", "openverify newFile: underlying newFile returned null");
+        m_log.Emsg(" ERROR", "openverify newFile: underlying newFile returned null");
         return nullptr;
     }
     return Wrap(std::move(f));
@@ -123,7 +122,7 @@ XrdSfsFile* OpenVerifyFileSystem::newFile(char* user, int monid) {
 XrdSfsFile* OpenVerifyFileSystem::newFile(XrdOucErrInfo& einfo) {
     std::unique_ptr<XrdSfsFile> f(m_next_sfs->newFile(einfo));
     if (!f) {
-        m_log.Emsg(" WARN", "openverify newFile(einfo): underlying newFile returned null");
+        m_log.Emsg(" ERROR", "openverify newFile(einfo): underlying newFile returned null");
         return nullptr;
     }
     return Wrap(std::move(f));

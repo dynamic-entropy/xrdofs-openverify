@@ -51,6 +51,18 @@ install(TARGETS XrdOfsOpenVerify
 
 enable_testing()
 
+add_executable(openverify_log_tests tests/OpenVerifyLogTests.cc)
+target_include_directories(openverify_log_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(openverify_log_tests PRIVATE XrdOfsOpenVerify XRootD::XrdServer XRootD::XrdUtils XRootD::XrdCl)
+add_test(NAME openverify_log_default COMMAND ${CMAKE_COMMAND} -E env --unset=XRDDEBUG $<TARGET_FILE:openverify_log_tests>)
+set_tests_properties(openverify_log_default PROPERTIES
+    PASS_REGULAR_EXPRESSION "WARN: openverify cmsd_error .*path=/broken"
+    FAIL_REGULAR_EXPRESSION "/missing|/stall|DEBUG:|INFO:")
+add_test(NAME openverify_log_debug COMMAND openverify_log_tests)
+set_tests_properties(openverify_log_debug PROPERTIES
+    ENVIRONMENT "XRDDEBUG=1"
+    PASS_REGULAR_EXPRESSION "DEBUG: openverify cmsd_error .*path=/missing")
+
 add_executable(openverify_cache_tests
     tests/OpenVerifyCacheTests.cc
     src/OpenVerifyCache.cpp

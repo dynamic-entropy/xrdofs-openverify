@@ -330,6 +330,10 @@ void OpenVerifyRucio::LogConfig() {
                    "openverify rucio enabled but XRD_OPENVERIFY_RUCIO_ACCOUNT unset; lookups will soft-fail to cmsd");
         return;
     }
+    const char* proxy = std::getenv("X509_USER_PROXY");
+    if (!proxy || !*proxy) {
+        m_log.Emsg(" WARN", "openverify rucio enabled but X509_USER_PROXY unset; falling back to cmsd");
+    }
     const char* select = (m_selector) ? m_selector->Name() : "random";
     std::string ignore;
     for (size_t i = 0; i < m_ignore_prefixes.size(); ++i) {
@@ -384,12 +388,10 @@ bool OpenVerifyRucio::EnsureAuthToken(bool force_refresh) {
     }
 
     if (m_account.empty()) {
-        m_log.Emsg(" WARN", "openverify rucio auth skipped: no account");
         return false;
     }
     const char* proxy_env = std::getenv("X509_USER_PROXY");
     if (!proxy_env || !*proxy_env) {
-        m_log.Emsg(" WARN", "openverify rucio auth skipped: X509_USER_PROXY unset");
         return false;
     }
 
@@ -407,7 +409,7 @@ bool OpenVerifyRucio::EnsureAuthToken(bool force_refresh) {
     bool ok = false;
     try {
         if (!m_curl_pool) {
-            m_log.Emsg(" WARN", "openverify rucio auth: curl pool not initialized");
+            m_log.Emsg(" ERROR", "openverify rucio auth: curl pool not initialized");
         } else {
             auto handle = m_curl_pool->Acquire();
             CURL* curl = handle.get();
@@ -461,7 +463,6 @@ bool OpenVerifyRucio::EnsureAuthToken(bool force_refresh) {
     if (ok) {
         m_token = std::move(token);
         m_token_expiry = std::chrono::steady_clock::now() + kTokenTtl;
-        m_log.Emsg(" INFO", "openverify rucio auth token acquired");
     } else {
         m_token.clear();
     }
@@ -488,7 +489,7 @@ OpenVerifyRucioListResult OpenVerifyRucio::DoListReplicas(const std::string& lfn
     std::string response;
 
     if (!m_curl_pool) {
-        m_log.Emsg(" WARN", "openverify rucio list: curl pool not initialized", lfn.c_str());
+        m_log.Emsg(" ERROR", "openverify rucio list: curl pool not initialized");
         return result;
     }
     auto handle = m_curl_pool->Acquire();
