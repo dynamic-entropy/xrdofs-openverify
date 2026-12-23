@@ -1449,7 +1449,7 @@
     },
     {
       "type": "row",
-      "title": "06   Retry provenance  ·  All protocols, requires client trace metrics",
+      "title": "06   Retry provenance  ·  All protocols, OpenVerify 0.5.13+",
       "id": 28,
       "gridPos": {
         "x": 0,
@@ -1462,12 +1462,300 @@
       "panels": []
     },
     {
-      "type": "timeseries",
-      "title": "Who excluded the Rucio candidates?",
-      "id": 29,
+      "type": "stat",
+      "title": "Incoming-only share",
+      "id": 33,
       "gridPos": {
         "x": 0,
         "y": 72,
+        "w": 5,
+        "h": 4
+      },
+      "description": "Selected range, checked CMSD recoveries after Rucio exhaustion. Share where every Rucio candidate matched the incoming tried list. This does not establish a failed read. No data when no such recoveries occurred.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "100 * sum(increase(xrootd_openverify_exhaustion_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",recovered=\"yes\",source=\"incoming_only\"}[$__range])) / (sum(increase(xrootd_openverify_exhaustion_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",recovered=\"yes\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          },
+          "max": 100,
+          "decimals": 2
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Incoming only",
+      "id": 34,
+      "gridPos": {
+        "x": 5,
+        "y": 72,
+        "w": 4,
+        "h": 4
+      },
+      "description": "Selected range, checked CMSD recoveries after Rucio exhaustion. Every candidate matched the incoming list. An upstream client, proxy or redirector may have populated it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum(increase(xrootd_openverify_exhaustion_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",recovered=\"yes\",source=\"incoming_only\"}[$__range]))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Mixed exclusions",
+      "id": 35,
+      "gridPos": {
+        "x": 9,
+        "y": 72,
+        "w": 4,
+        "h": 4
+      },
+      "description": "Selected range, checked CMSD recoveries after Rucio exhaustion. Some candidates matched the incoming list and OpenVerify excluded the rest.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum(increase(xrootd_openverify_exhaustion_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",recovered=\"yes\",source=\"mixed\"}[$__range]))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "OpenVerify only",
+      "id": 36,
+      "gridPos": {
+        "x": 13,
+        "y": 72,
+        "w": 4,
+        "h": 4
+      },
+      "description": "Selected range, checked CMSD recoveries after Rucio exhaustion. No candidate matched the incoming list. OpenVerify excluded candidates after failed verification, negative cache hits or quarantine.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum(increase(xrootd_openverify_exhaustion_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",recovered=\"yes\",source=\"openverify_only\"}[$__range]))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Trace write failures",
+      "id": 37,
+      "gridPos": {
+        "x": 17,
+        "y": 72,
+        "w": 7,
+        "h": 4
+      },
+      "description": "Selected range, all sampled opens. Check local disk space and permissions before relying on retry chains. Zero failures alone cannot confirm tracing is enabled.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum(increase(xrootd_openverify_trace_records_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result=\"failed\"}[$__range]))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "red"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Exhausted recoveries by exclusion source",
+      "id": 29,
+      "gridPos": {
+        "x": 0,
+        "y": 76,
         "w": 12,
         "h": 9
       },
@@ -1530,11 +1818,11 @@
       "id": 30,
       "gridPos": {
         "x": 12,
-        "y": 72,
+        "y": 76,
         "w": 12,
         "h": 9
       },
-      "description": "All exhausted opens with at least one incoming match. A reported error can cover multiple hops. Absent means there was no triedrc value.",
+      "description": "All exhausted opens with an incoming candidate match, including stalls and errors. The code applies to the request. Absent means no triedrc was supplied. Other includes unrecognized values.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1593,7 +1881,7 @@
       "id": 31,
       "gridPos": {
         "x": 0,
-        "y": 81,
+        "y": 85,
         "w": 12,
         "h": 9
       },
@@ -1656,11 +1944,11 @@
       "id": 32,
       "gridPos": {
         "x": 12,
-        "y": 81,
+        "y": 85,
         "w": 12,
         "h": 9
       },
-      "description": "Independent of recovery audit writes. A zero rate can mean tracing is off or no sampled files were requested.",
+      "description": "Only sampled LFNs generate trace writes. The canary selects 5% of LFNs, so the percentage of opens can vary. Check the private trace for client sessions and individual files.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1791,7 +2079,7 @@
       {
         "name": "protocol",
         "label": "Lookup protocol",
-        "description": "Protocol applies to routing panels only. Prefix and audit metrics cover all protocols.",
+        "description": "Filters routing panels. Prefix, audit and retry panels cover all protocols.",
         "type": "query",
         "datasource": {
           "type": "prometheus",
@@ -1823,7 +2111,7 @@
   "timezone": "",
   "title": "OpenVerify · CMSD retirement readiness",
   "uid": "openverify-cmsd-readiness",
-  "version": 1,
+  "version": 2,
   "weekStart": "",
-  "description": "OpenVerify 0.5.12+ · Checked accepts are verified or positive-cache routes. Counts are open attempts, including retries. Use the private audit for distinct files. Hover titles for cohort definitions."
+  "description": "OpenVerify 0.5.12+ · Retry metrics require 0.5.13+. Counts include repeated opens. Client sessions and LFNs stay in the private trace. Use the same time range and redirector when comparing results."
 }
