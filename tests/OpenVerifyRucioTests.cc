@@ -242,6 +242,22 @@ void Test_ParseReplicasHttpAliasFindsDavs() {
     Expect(via_root.size() == 1 && via_root[0].host == "root.example", "root ignores davs/https");
 }
 
+void Test_EmptyEvidence() {
+    OpenVerifyRucioEvidence facts;
+    auto check = [&](const std::string& body, const char* cause) {
+        const auto result = OpenVerifyRucioParseReplicasJson(body, "root", &facts);
+        Expect(result.empty() && std::strcmp(facts.EmptyCauseLabel(), cause) == 0, cause);
+    };
+    check("", "no_pfns");
+    check("[]", "no_pfns");
+    check("bad json", "parse_error");
+    check(R"({"pfns":{"davs://disk/file":{}}})", "scheme_filtered");
+    check(R"({"pfns":{"root://tape/file":{"type":"TAPE"}}})", "tape_filtered");
+    check(R"({"pfns":{"root://":{}}})", "invalid_pfn");
+    check(R"({"pfns":{"root://tape/file":{"rse":"site_Tape"},"davs://disk/file":{}}})", "mixed_filters");
+    Expect(facts.pfns == 2 && facts.tape == 1 && facts.wrong_scheme == 1, "counts before and after filtering");
+}
+
 void Test_ParseReplicasEmpty() {
     Expect(OpenVerifyRucioParseReplicasJson("[]", "root").empty(), "empty array");
     Expect(OpenVerifyRucioParseReplicasJson("not-json", "root").empty(), "bad json");
@@ -359,6 +375,7 @@ int main() {
     Test_ParseReplicasNdjson();
     Test_ParseReplicasHttpAliasFindsDavs();
     Test_ParseReplicasEmpty();
+    Test_EmptyEvidence();
     Test_IsTapeCandidate();
     Test_ParseReplicasSkipsTape();
     Test_ParseIgnorePrefixes();

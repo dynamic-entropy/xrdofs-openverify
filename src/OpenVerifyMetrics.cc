@@ -1,17 +1,18 @@
 #include "OpenVerifyMetrics.hh"
 
-#include "OpenVerifyHostReliability.hh"
-#include "OpenVerifyStaticFallback.hh"
-
 #include <algorithm>
-#include <cstring>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+#include "OpenVerifyHostReliability.hh"
+#include "OpenVerifyStaticFallback.hh"
 
 namespace {
 
@@ -394,6 +395,56 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                  << m_open_outcome[i].load(std::memory_order_relaxed) << "\n";
         }
     }
+    body << "# HELP xrootd_openverify_checked_total Checked accepts in Rucio-first mode by route and bounded "
+            "namespace.\n"
+            "# TYPE xrootd_openverify_checked_total counter\n";
+    for (int d = 0; d < 2; ++d) {
+        for (size_t r = 0; r < std::size(kRoutes); ++r) {
+            for (size_t n = 0; n < std::size(kNamespaces); ++n) {
+                body << "xrootd_openverify_checked_total{route=\"" << kRoutes[r] << "\",protocol=\""
+                     << (d ? "davs" : "root") << "\",namespace=\"" << kNamespaces[n] << "\"" << lbl << "} "
+                     << m_checked[d][r][n].load(std::memory_order_relaxed) << "\n";
+            }
+        }
+    }
+    body << "# HELP xrootd_openverify_cmsd_fallback_total Terminal outcomes after Rucio fallback, including deliberate "
+            "ignores.\n"
+            "# TYPE xrootd_openverify_cmsd_fallback_total counter\n";
+    std::ostringstream recovered;
+    recovered << "# HELP xrootd_openverify_cmsd_recovered_total Verified or cached cmsd accepts after Rucio fallback.\n"
+                 "# TYPE xrootd_openverify_cmsd_recovered_total counter\n";
+    for (int d = 0; d < 2; ++d) {
+        const char* protocol = d ? "davs" : "root";
+        for (size_t r = 0; r < std::size(kFallbackReasons); ++r) {
+            for (size_t o = 0; o < std::size(kFallbackOutcomes); ++o) {
+                const auto n = m_fallback[d][r][o].load(std::memory_order_relaxed);
+                body << "xrootd_openverify_cmsd_fallback_total{reason=\"" << kFallbackReasons[r] << "\",protocol=\""
+                     << protocol << "\",outcome=\"" << kFallbackOutcomes[o] << "\"" << lbl << "} " << n << "\n";
+                if (o < 2) {
+                    recovered << "xrootd_openverify_cmsd_recovered_total{reason=\"" << kFallbackReasons[r]
+                              << "\",protocol=\"" << protocol << "\",disposition=\"" << (o ? "cache" : "verified")
+                              << "\"" << lbl << "} " << n << "\n";
+                }
+            }
+        }
+    }
+    body << recovered.str()
+         << "# HELP xrootd_openverify_rucio_empty_total Empty list results by observed cause including cache hits.\n"
+            "# TYPE xrootd_openverify_rucio_empty_total counter\n";
+    for (int d = 0; d < 2; ++d) {
+        for (size_t c = 0; c < std::size(kEmptyCauses); ++c) {
+            body << "xrootd_openverify_rucio_empty_total{cause=\"" << kEmptyCauses[c] << "\",protocol=\""
+                 << (d ? "davs" : "root") << "\"" << lbl << "} " << m_empty_causes[d][c].load(std::memory_order_relaxed)
+                 << "\n";
+        }
+    }
+    body << "# HELP xrootd_openverify_audit_records_total Recovery audit write results.\n"
+            "# TYPE xrootd_openverify_audit_records_total counter\n"
+            "xrootd_openverify_audit_records_total{result=\"written\""
+         << lbl << "} " << m_audit_written.load()
+         << "\n"
+            "xrootd_openverify_audit_records_total{result=\"failed\""
+         << lbl << "} " << m_audit_failed.load() << "\n";
     body << "# HELP xrootd_openverify_location_source_total Where the client redirect was sent, "
             "and whether that hop was checked. disposition=verified|cache|unverified on rucio/cmsd; "
             "passthrough on xrootd (transit) and skip. unverified is not a successful probe.\n"
@@ -948,6 +999,39 @@ void OpenVerifyMetrics::RecordRucioLookup(const std::string& result, const std::
     } else {
         m_rucio_lookup_error.fetch_add(1, std::memory_order_relaxed);
     }
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::RecordRouting(OpenVerifyRucioLookupResult reason, bool davs, const OpenVerifyTerminal& terminal,
+                                      const OpenVerifyRucioEvidence& evidence, const std::string& lfn) {
+    const auto r = static_cast<size_t>(reason);
+    if (r >= std::size(kFallbackReasons)) return;
+    const bool direct = std::strcmp(terminal.source, "rucio") == 0;
+    if (terminal.record_accept && (direct || std::strcmp(terminal.source, "cmsd") == 0)) {
+        const std::string_view path(lfn);
+        size_t n = 0;
+        for (; n + 1 < std::size(kNamespaces); ++n) {
+            const std::string_view prefix(kNamespaces[n]);
+            if (path.starts_with(prefix) && (path.size() == prefix.size() || path[prefix.size()] == '/')) break;
+        }
+        const int route = direct ? 0 : (reason == OpenVerifyRucioLookupResult::Skipped ? 2 : 1);
+        m_checked[davs][route][n].fetch_add(1, std::memory_order_relaxed);
+    }
+    if (direct) {
+        NoteUpdate();
+        return;
+    }
+    size_t o = 0;
+    while (o + 1 < std::size(kFallbackOutcomes) && std::strcmp(terminal.outcome, kFallbackOutcomes[o]) != 0) ++o;
+    m_fallback[davs][r][o].fetch_add(1, std::memory_order_relaxed);
+    if (reason == OpenVerifyRucioLookupResult::Empty) {
+        m_empty_causes[davs][static_cast<size_t>(evidence.EmptyCause())].fetch_add(1, std::memory_order_relaxed);
+    }
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::RecordAuditWrite(bool success) {
+    (success ? m_audit_written : m_audit_failed).fetch_add(1, std::memory_order_relaxed);
     NoteUpdate();
 }
 

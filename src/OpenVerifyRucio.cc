@@ -210,7 +210,11 @@ bool OpenVerifyRucioIsTapeCandidate(const OpenVerifyRucioCandidate& c) {
 }
 
 std::vector<OpenVerifyRucioCandidate> OpenVerifyRucioParseReplicasJson(const std::string& body,
-                                                                       const std::string& want_scheme) {
+                                                                       const std::string& want_scheme,
+                                                                       OpenVerifyRucioEvidence* evidence) {
+    OpenVerifyRucioEvidence local;
+    auto& facts = evidence ? *evidence : local;
+    facts = {.http_status = facts.http_status};
     std::vector<OpenVerifyRucioCandidate> out;
     if (body.empty()) return out;
 
@@ -218,14 +222,24 @@ std::vector<OpenVerifyRucioCandidate> OpenVerifyRucioParseReplicasJson(const std
 
     // ordered_json keeps the pfns key order Rucio returned (sort=geoip); plain json sorts keys.
     auto consume_object = [&](const nlohmann::ordered_json& obj) {
-        if (!obj.is_object() || !obj.contains("pfns") || !obj["pfns"].is_object()) return;
+        if (!obj.is_object() || !obj.contains("pfns") || !obj["pfns"].is_object()) {
+            facts.parse_error = true;
+            return;
+        }
         for (auto it = obj["pfns"].begin(); it != obj["pfns"].end(); ++it) {
             const std::string pfn = it.key();
-            if (!PfnMatchesWantScheme(pfn, scheme)) continue;
+            ++facts.pfns;
+            if (!PfnMatchesWantScheme(pfn, scheme)) {
+                ++facts.wrong_scheme;
+                continue;
+            }
 
             OpenVerifyRucioCandidate c;
             c.pfn = pfn;
-            if (!OpenVerifyRucioParsePfn(pfn, c.host, c.port)) continue;
+            if (!OpenVerifyRucioParsePfn(pfn, c.host, c.port)) {
+                ++facts.invalid;
+                continue;
+            }
 
             if (it.value().is_object()) {
                 if (it.value().contains("rse") && it.value()["rse"].is_string()) {
@@ -239,7 +253,10 @@ std::vector<OpenVerifyRucioCandidate> OpenVerifyRucioParseReplicasJson(const std
                 }
             }
             // Never verify-open or redirect to tape replicas (same gateway as Disk is common).
-            if (OpenVerifyRucioIsTapeCandidate(c)) continue;
+            if (OpenVerifyRucioIsTapeCandidate(c)) {
+                ++facts.tape;
+                continue;
+            }
             out.push_back(std::move(c));
         }
     };
@@ -263,6 +280,7 @@ std::vector<OpenVerifyRucioCandidate> OpenVerifyRucioParseReplicasJson(const std
             }
         }
     } catch (const nlohmann::json::exception&) {
+        facts.parse_error = true;
         return {};
     }
 
@@ -531,6 +549,7 @@ OpenVerifyRucioListResult OpenVerifyRucio::DoListReplicas(const std::string& lfn
     curl_slist_free_all(headers);
     handle = {};
 
+    result.evidence.http_status = http_code;
     if (rc == CURLE_OPERATION_TIMEDOUT) {
         result.status = OpenVerifyRucioLookupResult::Timeout;
         const std::string msg = std::string("openverify rucio list_replicas timed out path=") + lfn;
@@ -562,7 +581,7 @@ OpenVerifyRucioListResult OpenVerifyRucio::DoListReplicas(const std::string& lfn
         return result;
     }
 
-    result.candidates = OpenVerifyRucioParseReplicasJson(response, rucio_scheme);
+    result.candidates = OpenVerifyRucioParseReplicasJson(response, rucio_scheme, &result.evidence);
     result.status = result.candidates.empty() ? OpenVerifyRucioLookupResult::Empty : OpenVerifyRucioLookupResult::Ok;
     return result;
 }
@@ -600,6 +619,7 @@ OpenVerifyRucioListResult OpenVerifyRucio::ListReplicas(const std::string& lfn, 
         const auto cached = m_list_cache->Get(lfn, scheme);
         if (cached.hit) {
             result.status = cached.status;
+            result.evidence = cached.evidence;
             result.candidates = cached.candidates;
             result.from_cache = true;
             ApplySelector(result, client_ip);
@@ -630,7 +650,8 @@ OpenVerifyRucioListResult OpenVerifyRucio::ListReplicas(const std::string& lfn, 
     }
     if (m_list_cache &&
         (result.status == OpenVerifyRucioLookupResult::Ok || result.status == OpenVerifyRucioLookupResult::Empty)) {
-        m_list_cache->Put(lfn, scheme, result.status, result.candidates);
+        m_list_cache->Put(lfn, scheme, result.status, result.candidates, std::chrono::steady_clock::now(),
+                          result.evidence);
     }
     ApplySelector(result, client_ip);
     return result;

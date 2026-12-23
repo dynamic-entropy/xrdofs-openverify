@@ -152,6 +152,58 @@ quarantine, queue pressure, stalls and lookup outcomes. A failed probe is
 counted once by the worker that issued it, including when other requests
 share its result.
 
+## CMSD recovery audit
+
+Prometheus counts fallback outcomes even with auditing off. To collect individual
+LFNs on a Rucio-first canary, set these variables in the daemon environment
+and restart that instance. No XRootD debug flag is needed.
+
+```ini
+XRD_OPENVERIFY_AUDIT=1
+XRD_OPENVERIFY_AUDIT_PATH=/var/log/xrootd/fed/openverify-audit.jsonl
+XRD_OPENVERIFY_AUDIT_INCLUDE_SKIPPED=0
+```
+
+- `XRD_OPENVERIFY_AUDIT` defaults to off. Only `1` enables writes.
+- `XRD_OPENVERIFY_AUDIT_PATH` defaults to `/var/log/xrootd/openverify-audit.jsonl`.
+  Use a separate absolute path per daemon on local storage. Pre-create a
+  private directory writable by the service account. New files use mode
+  `0600`. The plugin rejects symlinks, non-regular files and group or other
+  permissions. Rotate by rename and keep archives private. The plugin
+  synchronously appends one line per selected recovery and reopens the file
+  for each append. Monitor write failures and space on the canary.
+- `XRD_OPENVERIFY_AUDIT_INCLUDE_SKIPPED=1` also records verified or cached
+  CMSD accepts for `RUCIO_IGNORE_PREFIX` paths. This can include many personal
+  LFNs. `SKIP_PREFIX` passthroughs never qualify.
+
+A record means a Rucio-first open fell back to CMSD and OpenVerify accepted
+a verified or positive-cache redirect. It does not confirm a client read.
+Retries within that open produce one record. Stalls, failures, unverified
+redirects, static transit, observe mode and direct Rucio successes stay out
+of this file. A later client retry is a new open. To count distinct files,
+deduplicate on `lfn` within the chosen time window.
+
+The JSON line contains Unix `timestamp_ms`, normalized `lfn` without query or
+fragment, `protocol` (`root` or `davs`), `reason`, `cmsd_host` before any
+direct-server rewrite, `cmsd_attempts` and `disposition` (`verified` or `cache`).
+`rucio_http_status` is the list response code or zero if none was received.
+`rucio_cache_hit` means the list evidence came from cache. It is independent
+of the positive verification cache. `lookup_us` covers the list call and
+`elapsed_us` spans that call through the terminal decision, before audit I/O.
+PFN counts cover returned entries, scheme filtering, invalid PFNs, tape
+filtering and eligible candidates. Exhaustion records include counts of
+client exclusions, quarantines, negative cache entries and failed attempts.
+No opaque CGI, raw PFNs, client identities or error text are copied.
+
+List distinct LFNs recovered after empty results, including cached results.
+
+```sh
+jq -r 'select(.reason == "empty") | .lfn' /var/log/xrootd/fed/openverify-audit.jsonl | LC_ALL=C sort -u
+```
+
+See [CMSD dependency measurements](docs/prometheus.md#cmsd-dependency) for
+counter definitions, empty-result caveats and example queries.
+
 ## Metrics (Prometheus)
 
 Counters and example queries are documented in
