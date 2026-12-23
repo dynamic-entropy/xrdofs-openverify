@@ -2,10 +2,12 @@
 
 #include <chrono>
 #include <string>
+#include <vector>
 
 #include "OpenVerifyMetrics.hh"
 
 class XrdSysError;
+class XrdSecEntity;
 
 // Per-open facts, independent of the lifetime of the candidate vector and redirect rewrites.
 struct OpenVerifyFallback {
@@ -19,9 +21,18 @@ struct OpenVerifyFallback {
     int negative_cache{0};
     int failed{0};
     std::string gateway;
+    // Trace only sampled LFNs. Never retain the incoming CGI or identity beyond open().
+    bool trace{false};
+    std::vector<std::string> incoming_matches;
+    std::vector<std::string> rucio_added;
+    std::vector<std::string> cmsd_added;
+    bool hosts_truncated{false};
+    void TraceHost(std::vector<std::string>& hosts, const std::string& value);
+    static bool TraceSelected(const std::string& lfn);
     std::chrono::steady_clock::time_point started;
     std::chrono::steady_clock::time_point listed;
 
     void Finish(OpenVerifyMetrics& metrics, XrdSysError& log, const std::string& lfn,
-                const OpenVerifyTerminal& terminal, int cmsd_attempts) const;
+                const OpenVerifyTerminal& terminal, int cmsd_attempts, const XrdSecEntity* client = nullptr,
+                const char* opaque = nullptr) const;
 };

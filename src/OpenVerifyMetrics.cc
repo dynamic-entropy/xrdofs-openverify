@@ -438,6 +438,26 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                  << "\n";
         }
     }
+    body << "# HELP xrootd_openverify_exhaustion_total Exhausted opens by Rucio candidate exclusion source and checked CMSD recovery.\n"
+            "# TYPE xrootd_openverify_exhaustion_total counter\n";
+    for (size_t i = 0; i < std::size(kExclusions); ++i) {
+        for (int recovered = 0; recovered < 2; ++recovered) {
+            body << "xrootd_openverify_exhaustion_total{source=\"" << kExclusions[i] << "\",recovered=\""
+                 << (recovered ? "yes" : "no") << "\"" << lbl << "} " << m_exclusions[i][recovered].load() << "\n";
+        }
+    }
+    body << "# HELP xrootd_openverify_incoming_retry_total Exhaustions with an incoming candidate match by reported retry code.\n"
+            "# TYPE xrootd_openverify_incoming_retry_total counter\n";
+    for (size_t i = 0; i < std::size(kRetryCodes); ++i) {
+        body << "xrootd_openverify_incoming_retry_total{code=\"" << kRetryCodes[i] << "\"" << lbl << "} "
+             << m_retry_codes[i].load() << "\n";
+    }
+    body << "# HELP xrootd_openverify_trace_records_total Sampled client trace writes.\n"
+            "# TYPE xrootd_openverify_trace_records_total counter\n";
+    for (int success = 0; success < 2; ++success) {
+        body << "xrootd_openverify_trace_records_total{result=\"" << (success ? "written" : "failed")
+             << "\"" << lbl << "} " << m_trace_writes[success].load() << "\n";
+    }
     body << "# HELP xrootd_openverify_audit_records_total Recovery audit write results.\n"
             "# TYPE xrootd_openverify_audit_records_total counter\n"
             "xrootd_openverify_audit_records_total{result=\"written\""
@@ -1027,6 +1047,23 @@ void OpenVerifyMetrics::RecordRouting(OpenVerifyRucioLookupResult reason, bool d
     if (reason == OpenVerifyRucioLookupResult::Empty) {
         m_empty_causes[davs][static_cast<size_t>(evidence.EmptyCause())].fetch_add(1, std::memory_order_relaxed);
     }
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::RecordTraceWrite(bool success) {
+    m_trace_writes[success].fetch_add(1, std::memory_order_relaxed);
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::RecordExhaustion(size_t candidates, size_t incoming, bool recovered,
+                                            const char* retry_code) {
+    if (incoming) {
+        size_t i = 0;
+        while (i + 1 < std::size(kRetryCodes) && std::strcmp(retry_code, kRetryCodes[i]) != 0) ++i;
+        m_retry_codes[i].fetch_add(1, std::memory_order_relaxed);
+    }
+    const int source = incoming == 0 ? 2 : (incoming == candidates ? 0 : 1);
+    m_exclusions[source][recovered].fetch_add(1, std::memory_order_relaxed);
     NoteUpdate();
 }
 
