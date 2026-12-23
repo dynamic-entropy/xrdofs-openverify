@@ -39,6 +39,8 @@ int main(int argc, char** argv) {
     unsetenv("XRD_OPENVERIFY_AUDIT");
     if (enabled) setenv("XRD_OPENVERIFY_AUDIT", "1", 1);
     setenv("XRD_OPENVERIFY_AUDIT_INCLUDE_SKIPPED", skipped ? "1" : "0", 1);
+    setenv("XRD_OPENVERIFY_AUDIT_TRACE_PERCENT", skipped ? "100" : "0", 1);
+    Check(OpenVerifyFallback::TraceSelected("/store/data/test.root") == skipped, "trace selection");
     XrdSysLogger logger;
     XrdSysError log(&logger, "audit_test");
     using Result = OpenVerifyRucioLookupResult;
@@ -50,11 +52,37 @@ int main(int argc, char** argv) {
         f.started = f.listed = std::chrono::steady_clock::now();
         auto finish = [&](Finish what, const char* kind, bool direct = false, bool transit = false) {
             auto terminal = ClassifyOpenTerminal(what, direct, transit, false, kind, false, 3, 3);
-            f.Finish(metrics, log, "/store/data/a\"\nb?authz=SECRET", terminal, 2);
+            f.Finish(metrics, log, "/store/data/a\"\nb?authz=SECRET", terminal, 2, nullptr,
+                     "?authz=SECRET&tried=old.example&triedrc=srverr");
         };
         finish(Finish::Accepted, "verified");  // disabled
         f.status = Result::Ok;
+        f.trace = skipped;
+        f.candidates = 2;
         finish(Finish::Accepted, "verified", true);
+        f.tried = 2;
+        f.incoming_matches = {"one.example:1094", "two.example:1094"};
+        finish(Finish::Stall, nullptr);
+        f.tried = 1;
+        f.incoming_matches.pop_back();
+        f.rucio_added = {"two.example:1094"};
+        finish(Finish::Error, nullptr);
+        std::ifstream trace(path + ".trace.jsonl");
+        Check(trace.good() == skipped, "separate opt-in trace");
+        if (skipped) {
+            std::string line;
+            std::getline(trace, line);
+            Check(nlohmann::json::parse(line).at("route") == "rucio" && line.find("SECRET") == std::string::npos,
+                  "initial redirect");
+            std::getline(trace, line);
+            Check(nlohmann::json::parse(line).at("incoming_matches").size() == 2, "incoming only");
+            std::getline(trace, line);
+            const auto j = nlohmann::json::parse(line);
+            Check(j.at("incoming_matches").size() == 1 && j.at("ov_rucio_added").at(0) == "two.example:1094",
+                  "mixed provenance");
+        }
+        f.trace = false;
+        f.tried = 0;
         f.status = Result::Empty;
         f.evidence.http_status = 404;
         finish(Finish::Stall, nullptr);
@@ -132,6 +160,11 @@ int main(int argc, char** argv) {
         sample(R"(cmsd_recovered_total{reason="timeout",protocol="davs",disposition="cache")", enabled ? 81 : 0);
         sample(R"(cmsd_fallback_total{reason="empty",protocol="root",outcome="stall")", 1);
         sample(R"(cmsd_fallback_total{reason="empty",protocol="root",outcome="transit")", 1);
+        sample(R"(exhaustion_total{source="incoming_only",recovered="no")", 1);
+        sample(R"(exhaustion_total{source="mixed",recovered="no")", 1);
+        sample(R"(exhaustion_total{source="openverify_only",recovered="yes")", 1);
+        sample(R"(incoming_retry_total{code="srverr")", 2);
+        sample(R"(trace_records_total{result="written")", skipped ? 3 : 0);
         sample(R"(rucio_empty_total{cause="http_404",protocol="root")", 6);
         sample(R"(checked_total{route="rucio",protocol="root",namespace="/store/data")", 1);
         sample(R"(checked_total{route="cmsd",protocol="root",namespace="/store/data")", 1);

@@ -204,6 +204,33 @@ jq -r 'select(.reason == "empty") | .lfn' /var/log/xrootd/fed/openverify-audit.j
 See [CMSD dependency measurements](docs/prometheus.md#cmsd-dependency) for
 counter definitions, empty-result caveats and example queries.
 
+### Sampled client retry trace
+
+Enable `XRD_OPENVERIFY_AUDIT=1` and set `XRD_OPENVERIFY_AUDIT_TRACE_PERCENT=5`
+to trace a stable sample of approximately 5% of normalized LFNs. The default
+is 0. Invalid percentages disable tracing. Every eligible open of a selected
+file is logged, so a hot file can account for more than 5% of requests.
+The trace includes direct Rucio decisions, retries, stalls and errors.
+It follows `AUDIT_INCLUDE_SKIPPED` for ignored prefixes and excludes full
+verification bypasses. The separate file appends `.trace.jsonl` to the
+audit path. Rotate and protect both files. Session IDs can contain login
+names, process numbers and network addresses. Keep them out of Prometheus.
+
+Group events by redirector, nonempty `session`, `client_host` and `lfn`
+in `timestamp_us` order. Check whether a previous `gateway` appears in the
+next open's `incoming_matches`. This array contains only Rucio candidates
+skipped because of the incoming list. The raw list and CGI are never saved.
+`ov_rucio_added` and `ov_cmsd_added` record distinct endpoints added to
+OpenVerify's local list during this open, before normalization for CMSD.
+The last addition might never be sent if retries end. Each array is limited
+to 32 entries. `hosts_truncated` flags overflow.
+
+`incoming_triedrc` reports a recognized upstream retry code, `absent` or
+`other`. A manager can be listed alongside the server that failed.
+A session may belong to a proxy, and reconnects may change the session.
+Only client or storage logs can establish a particular read failure.
+The trace captures routing decisions and leaves retry policy unchanged.
+
 ## Metrics (Prometheus)
 
 Counters and example queries are documented in

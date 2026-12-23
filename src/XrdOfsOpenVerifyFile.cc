@@ -214,6 +214,11 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     // verified | cache | unverified. xrootd/skip ignore this (passthrough).
     const char* accept_kind = "unverified";
     OpenVerifyFallback fallback;
+    auto addTried = [&](const std::string& endpoint, std::vector<std::string>& additions) {
+        const auto before = tried_hosts.size();
+        AppendTriedHost(tried_hosts, endpoint);
+        if (tried_hosts.size() != before) fallback.TraceHost(additions, endpoint);
+    };
     std::unordered_set<std::string> rucio_host_index;
     // Sanitize inbound path once to CMS LFN for Rucio list_replicas and cmsd open.
     // Clients that bounce after a PFN redirect (xrootd#2394) otherwise reopen
@@ -229,6 +234,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         const std::string scheme = OpenVerifyRucioSchemeFromProt(OpenVerifyClientWireProt(client).c_str());
         const std::string client_ip = (client && client->host) ? client->host : "";
 
+        fallback.trace = OpenVerifyFallback::TraceSelected(pathStr);
         fallback.started = std::chrono::steady_clock::now();
         const auto listed = m_rucio.ListReplicas(pathStr, scheme, client_ip);
         fallback.listed = std::chrono::steady_clock::now();
@@ -269,6 +275,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 // Honour client tried= (bare host or host:port) before counting an attempt.
                 if (IsInTriedList(client_tried, hostStr, portVal)) {
                     ++fallback.tried;
+                    fallback.TraceHost(fallback.incoming_matches, hostPort);
                     continue;
                 }
 
@@ -296,7 +303,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                         // the site EWMA. Quarantine only applies when we would actually probe.
                         if (m_host_reliability.AvoidSite(hostStr, portVal)) {
                             ++fallback.quarantined;
-                            AppendTriedHost(tried_hosts, hostPort);
+                            addTried(hostPort, fallback.rucio_added);
                             hop.Avoided("quarantine");
                             break;
                         }
@@ -342,7 +349,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                             accept_kind = "unverified";
                         } else {
                             ++fallback.failed;
-                            AppendTriedHost(tried_hosts, hostPort);
+                            addTried(hostPort, fallback.rucio_added);
                         }
                         break;
                     }
@@ -355,11 +362,14 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                     case OpenVerifyCache::Status::Negative:
                         ++fallback.negative_cache;
                         hop.CacheHitNegative(/*count_as_avoided=*/true);
-                        AppendTriedHost(tried_hosts, hostPort);
+                        addTried(hostPort, fallback.rucio_added);
                         break;
                 }
 
-                if (accepted) break;
+                if (accepted) {
+                    if (fallback.trace) fallback.gateway = hostPort;
+                    break;
+                }
             }
             // PFNs were returned but none accepted (verify fail / cache-neg / quarantine / tried=).
             if (!accepted) {
@@ -383,7 +393,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         const OpenVerifyTerminal term = ClassifyOpenTerminal(finish, accepted_from_rucio, accepted_from_xrootd,
                                                              accepted_from_skip, accept_kind, m_observe, retry_count,
                                                              max_retries);
-        fallback.Finish(m_metrics, m_log, pathStr, term, cmsd_sites_tried);
+        fallback.Finish(m_metrics, m_log, pathStr, term, cmsd_sites_tried, client, opaque);
         m_metrics.RecordOpenOutcome(term.outcome);
         if (term.record_retry_exhausted) m_metrics.RecordOpenRetryExhausted();
         if (term.record_location) m_metrics.RecordLocationSource(term.source, term.disposition);
@@ -500,7 +510,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         switch (cached.status) {
             case OpenVerifyCache::Status::Miss: {
                 if (!m_observe && m_host_reliability.AvoidSite(hostStr, portVal)) {
-                    AppendTriedHost(tried_hosts, hostPort);
+                    addTried(hostPort, fallback.cmsd_added);
                     hop.Avoided("quarantine");
                     break;
                 }
@@ -560,7 +570,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                     accept_kind = "unverified";
                     retry = false;
                 } else {
-                    AppendTriedHost(tried_hosts, hostPort);
+                    addTried(hostPort, fallback.cmsd_added);
                 }
                 break;
             }
@@ -577,7 +587,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 break;
             case OpenVerifyCache::Status::Negative:
                 hop.CacheHitNegative(/*count_as_avoided=*/!m_observe);
-                AppendTriedHost(tried_hosts, hostPort);
+                addTried(hostPort, fallback.cmsd_added);
                 break;
         }
         if (accepted) fallback.gateway = std::move(hostPort);

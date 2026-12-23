@@ -8,6 +8,7 @@
 
 #include "OpenVerifyCacheKey.hh"
 #include "XrdOfsOpenVerify.hh"
+#include "XrdSec/XrdSecEntity.hh"
 #include "XrdSys/XrdSysLogger.hh"
 
 // Exercise the real open path without a network connection or a running cmsd.
@@ -52,6 +53,7 @@ int main(int argc, char**) {
         unsetenv("XRD_OPENVERIFY_RUCIO_ACCOUNT");
         unsetenv("XRD_OPENVERIFY_RUCIO_IGNORE_PREFIX");
         setenv("XRD_OPENVERIFY_AUDIT", "1", 1);
+        setenv("XRD_OPENVERIFY_AUDIT_TRACE_PERCENT", "100", 1);
         setenv("XRD_OPENVERIFY_AUDIT_PATH", path.c_str(), 1);
         setenv("XRD_OPENVERIFY_METRICS_PATH", "", 1);
     }
@@ -68,7 +70,22 @@ int main(int argc, char**) {
         const std::string lfn = "/store/data/test.root";
         cache.PutNegative(MakeOpenVerifyCacheKey(lfn, "negative.example", 1094), std::chrono::seconds(60));
         cache.PutPositive(MakeOpenVerifyCacheKey(lfn, "regional.example", 1094), std::chrono::seconds(60));
-        const int rc = file.open("/eos/cms/store/data/test.root", SFS_O_RDONLY, 0, nullptr, "authz=SECRET");
+        XrdSecEntity client("gsi");
+        char host[] = "worker.example";
+        client.host = host;
+        client.tident = "job.11:22@worker.example";
+        const int rc = file.open("/eos/cms/store/data/test.root", SFS_O_RDONLY, 0, &client,
+                                 "authz=SECRET&tried=old.example,SECRET&triedrc=ioerr");
+        std::ifstream trace(path + ".trace.jsonl");
+        std::string record;
+        if (!std::getline(trace, record) || record.find("SECRET") != std::string::npos ||
+            record.find(R"("session":"job.11:22@worker.example")") == std::string::npos ||
+            record.find(R"("client_host":"worker.example")") == std::string::npos ||
+            record.find(R"("incoming_triedrc":"ioerr")") == std::string::npos ||
+            record.find(R"("incoming_tried":true)") == std::string::npos ||
+            record.find(R"("ov_rucio_added":[])") == std::string::npos ||
+            record.find(R"("ov_cmsd_added":["negative.example:1094"])") == std::string::npos)
+            return 1;
         std::ifstream input(path);
         std::string line, extra;
         const bool ok = rc == SFS_REDIRECT && std::getline(input, line) && !std::getline(input, extra) &&
