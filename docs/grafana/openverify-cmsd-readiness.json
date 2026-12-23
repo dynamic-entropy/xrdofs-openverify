@@ -1468,7 +1468,7 @@
       "gridPos": {
         "x": 0,
         "y": 72,
-        "w": 5,
+        "w": 4,
         "h": 4
       },
       "description": "Selected range, checked CMSD recoveries after Rucio exhaustion. Share where every Rucio candidate matched the incoming tried list. This does not establish a failed read. No data when no such recoveries occurred.",
@@ -1522,7 +1522,7 @@
       "title": "Incoming only",
       "id": 34,
       "gridPos": {
-        "x": 5,
+        "x": 4,
         "y": 72,
         "w": 4,
         "h": 4
@@ -1577,7 +1577,7 @@
       "title": "Mixed exclusions",
       "id": 35,
       "gridPos": {
-        "x": 9,
+        "x": 8,
         "y": 72,
         "w": 4,
         "h": 4
@@ -1632,7 +1632,7 @@
       "title": "OpenVerify only",
       "id": 36,
       "gridPos": {
-        "x": 13,
+        "x": 12,
         "y": 72,
         "w": 4,
         "h": 4
@@ -1684,15 +1684,71 @@
     },
     {
       "type": "stat",
+      "title": "Recovery trace coverage",
+      "id": 38,
+      "gridPos": {
+        "x": 16,
+        "y": 72,
+        "w": 4,
+        "h": 4
+      },
+      "description": "0.5.14+ · Percentage of checked CMSD recoveries after candidate exhaustion with a successful trace write during the selected range. Expect 100% with full recovery tracing enabled throughout. Earlier redirects outside the sample may be missing. No data when the denominator is zero.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "100 * sum(increase(xrootd_openverify_exhausted_trace_records_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result=\"written\"}[$__range])) / (sum(increase(xrootd_openverify_exhaustion_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",recovered=\"yes\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "max": 100,
+          "decimals": 2
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
       "title": "Trace write failures",
       "id": 37,
       "gridPos": {
-        "x": 17,
+        "x": 20,
         "y": 72,
-        "w": 7,
+        "w": 4,
         "h": 4
       },
-      "description": "Selected range, all sampled opens. Check local disk space and permissions before relying on retry chains. Zero failures alone cannot confirm tracing is enabled.",
+      "description": "Failed client trace writes across both selection rules in the selected range. Check disk space and permissions before relying on retry chains.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1814,7 +1870,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Incoming retry codes",
+      "title": "Latest incoming retry code",
       "id": 30,
       "gridPos": {
         "x": 12,
@@ -1822,7 +1878,7 @@
         "w": 12,
         "h": 9
       },
-      "description": "All exhausted opens with an incoming candidate match, including stalls and errors. The code applies to the request. Absent means no triedrc was supplied. Other includes unrecognized values.",
+      "description": "One code per exhausted open with incoming matches, including stalls. From 0.5.14 the last comma-separated code is used. Earlier versions counted combined codes as other. A code applies to the request and cannot establish a failed read at a particular host.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1940,7 +1996,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Sampled trace writes",
+      "title": "Client trace writes",
       "id": 32,
       "gridPos": {
         "x": 12,
@@ -1948,7 +2004,7 @@
         "w": 12,
         "h": 9
       },
-      "description": "Only sampled LFNs generate trace writes. The canary selects 5% of LFNs, so the percentage of opens can vary. Check the private trace for client sessions and individual files.",
+      "description": "Sampled opens and any additional exhausted recoveries. A sampled recovery produces one record. Trace histories and client details stay in the private file.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2111,7 +2167,7 @@
   "timezone": "",
   "title": "OpenVerify · CMSD retirement readiness",
   "uid": "openverify-cmsd-readiness",
-  "version": 2,
+  "version": 3,
   "weekStart": "",
-  "description": "OpenVerify 0.5.12+ · Retry metrics require 0.5.13+. Counts include repeated opens. Client sessions and LFNs stay in the private trace. Use the same time range and redirector when comparing results."
+  "description": "OpenVerify 0.5.12+ · Retry metrics require 0.5.13+. Latest-code parsing and exhausted recovery trace coverage require 0.5.14+. Counts include repeated opens. Client sessions and LFNs stay in the private trace. Use the same time range and redirector when comparing results."
 }

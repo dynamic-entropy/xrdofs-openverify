@@ -446,17 +446,23 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                  << (recovered ? "yes" : "no") << "\"" << lbl << "} " << m_exclusions[i][recovered].load() << "\n";
         }
     }
-    body << "# HELP xrootd_openverify_incoming_retry_total Exhaustions with an incoming candidate match by reported retry code.\n"
+    body << "# HELP xrootd_openverify_incoming_retry_total Exhaustions with an incoming candidate match by latest reported retry code.\n"
             "# TYPE xrootd_openverify_incoming_retry_total counter\n";
     for (size_t i = 0; i < std::size(kRetryCodes); ++i) {
         body << "xrootd_openverify_incoming_retry_total{code=\"" << kRetryCodes[i] << "\"" << lbl << "} "
              << m_retry_codes[i].load() << "\n";
     }
-    body << "# HELP xrootd_openverify_trace_records_total Sampled client trace writes.\n"
+    body << "# HELP xrootd_openverify_trace_records_total Client trace writes.\n"
             "# TYPE xrootd_openverify_trace_records_total counter\n";
     for (int success = 0; success < 2; ++success) {
         body << "xrootd_openverify_trace_records_total{result=\"" << (success ? "written" : "failed")
              << "\"" << lbl << "} " << m_trace_writes[success].load() << "\n";
+    }
+    body << "# HELP xrootd_openverify_exhausted_trace_records_total Trace writes for checked CMSD recoveries after candidate exhaustion.\n"
+            "# TYPE xrootd_openverify_exhausted_trace_records_total counter\n";
+    for (int success = 0; success < 2; ++success) {
+        body << "xrootd_openverify_exhausted_trace_records_total{result=\"" << (success ? "written" : "failed")
+             << "\"" << lbl << "} " << m_exhausted_trace_writes[success].load() << "\n";
     }
     body << "# HELP xrootd_openverify_audit_records_total Recovery audit write results.\n"
             "# TYPE xrootd_openverify_audit_records_total counter\n"
@@ -1050,7 +1056,8 @@ void OpenVerifyMetrics::RecordRouting(OpenVerifyRucioLookupResult reason, bool d
     NoteUpdate();
 }
 
-void OpenVerifyMetrics::RecordTraceWrite(bool success) {
+void OpenVerifyMetrics::RecordTraceWrite(bool success, bool exhausted_recovery) {
+    if (exhausted_recovery) m_exhausted_trace_writes[success].fetch_add(1, std::memory_order_relaxed);
     m_trace_writes[success].fetch_add(1, std::memory_order_relaxed);
     NoteUpdate();
 }

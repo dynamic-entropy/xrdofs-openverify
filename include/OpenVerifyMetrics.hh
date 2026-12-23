@@ -194,7 +194,7 @@ class OpenVerifyMetrics {
     void RecordRouting(OpenVerifyRucioLookupResult reason, bool davs, const OpenVerifyTerminal& terminal,
                        const OpenVerifyRucioEvidence& evidence, const std::string& lfn);
     void RecordAuditWrite(bool success);
-    void RecordTraceWrite(bool success);
+    void RecordTraceWrite(bool success, bool exhausted_recovery);
     void RecordExhaustion(size_t candidates, size_t incoming, bool recovered, const char* retry_code);
     // After rucio exhaust, cmsd accepted: was that host already in the Rucio PFN list?
     // result: overlap | catalog_disagree (diagnostic; sum equals recovered).
@@ -339,7 +339,7 @@ class OpenVerifyMetrics {
     static constexpr const char* kRetryCodes[] = {"enoent", "ioerr", "fserr", "srverr", "resel", "absent", "other"};
     std::atomic<uint64_t> m_retry_codes[std::size(kRetryCodes)]{};
     std::atomic<uint64_t> m_exclusions[std::size(kExclusions)][2]{};
-    std::atomic<uint64_t> m_trace_writes[2]{};
+    std::atomic<uint64_t> m_trace_writes[2]{}, m_exhausted_trace_writes[2]{};
     std::atomic<uint64_t> m_audit_written{0}, m_audit_failed{0};
     std::atomic<uint64_t> m_rucio_lookup_ok{0};
     std::atomic<uint64_t> m_rucio_lookup_empty{0};
