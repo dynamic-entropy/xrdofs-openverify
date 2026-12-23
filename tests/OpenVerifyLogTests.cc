@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <nlohmann/json.hpp>
 
 #include "OpenVerifyCacheKey.hh"
 #include "XrdOfsOpenVerify.hh"
@@ -19,11 +20,18 @@ class LocateFile final : public XrdSfsFile {
             error.setErrInfo(1094, ++attempt == 1 ? "negative.example" : "regional.example");
             return SFS_REDIRECT;
         }
+        if (std::string(path) == "/store/data/exhausted.root") {
+            const char* hosts[] = {"first.example", "second.example", "last.example"};
+            if (exhausted_attempt >= 3) return SFS_ERROR;
+            error.setErrInfo(1094, hosts[exhausted_attempt++]);
+            return SFS_REDIRECT;
+        }
         if (std::string(path) == "/stall") return 5;
         error.setErrInfo(std::string(path) == "/missing" ? -ENOENT : -EIO, "locate failed");
         return SFS_ERROR;
     }
     int attempt{0};
+    int exhausted_attempt{0};
     int close() override { return 0; }
     int fctl(int, const char*, XrdOucErrInfo&) override { return 0; }
     const char* FName() override { return ""; }
@@ -76,6 +84,14 @@ int main(int argc, char**) {
         client.tident = "job.11:22@worker.example";
         const int rc = file.open("/eos/cms/store/data/test.root", SFS_O_RDONLY, 0, &client,
                                  "authz=SECRET&tried=old.example,SECRET&triedrc=ioerr");
+        const std::string exhausted = "/store/data/exhausted.root";
+        for (auto hostName : {"first.example", "second.example", "last.example"})
+            cache.PutNegative(MakeOpenVerifyCacheKey(exhausted, hostName, 1094), std::chrono::seconds(60));
+        if (file.open(exhausted.c_str(), SFS_O_RDONLY, 0, &client) != SFS_REDIRECT) return 1;
+        int port = 0;
+        const char* last = file.error.getErrText(port);
+        if (!last || std::string(last) != "last.example" || port != 1094) return 1;
+
         std::ifstream trace(path + ".trace.jsonl");
         std::string record;
         if (!std::getline(trace, record) || record.find("SECRET") != std::string::npos ||
@@ -86,6 +102,12 @@ int main(int argc, char**) {
             record.find(R"("ov_rucio_added":[])") == std::string::npos ||
             record.find(R"("ov_cmsd_added":["negative.example:1094"])") == std::string::npos)
             return 1;
+        const auto recoveryTrace = nlohmann::json::parse(record);
+        if (!std::getline(trace, record)) return 1;
+        const auto exhaustedTrace = nlohmann::json::parse(record);
+        if (exhaustedTrace.at("outcome") != "retry_exhausted" || exhaustedTrace.at("gateway") != "last.example:1094" ||
+            exhaustedTrace.at("lfn") != exhausted || std::getline(trace, record))
+            return 1;
         std::ifstream input(path);
         std::string line, extra;
         const bool ok = rc == SFS_REDIRECT && std::getline(input, line) && !std::getline(input, extra) &&
@@ -95,8 +117,13 @@ int main(int argc, char**) {
                         line.find(R"("disposition":"cache")") != std::string::npos &&
                         line.find(R"("cmsd_attempts":2)") != std::string::npos &&
                         line.find("SECRET") == std::string::npos;
+        if (!ok) return 1;
+        const auto recovery = nlohmann::json::parse(line);
+        if (recoveryTrace.at("elapsed_us") != recovery.at("elapsed_us") ||
+            recoveryTrace.at("timestamp_us").get<int64_t>() / 1000 != recovery.at("timestamp_ms"))
+            return 1;
         std::filesystem::remove_all(dir);
-        return ok ? 0 : 1;
+        return 0;
     }
     if (file.open("/stall", SFS_O_RDONLY, 0, nullptr) != 5 ||
         file.open("/missing", SFS_O_RDONLY, 0, nullptr) != SFS_ERROR ||

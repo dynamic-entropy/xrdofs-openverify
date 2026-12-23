@@ -130,14 +130,18 @@ void OpenVerifyFallback::Finish(OpenVerifyMetrics& metrics, XrdSysError& log, co
     const bool recovered = terminal.record_accept && std::strcmp(terminal.source, "cmsd") == 0;
     if (status == Result::Ok && std::strcmp(terminal.source, "rucio") != 0)
         metrics.RecordExhaustion(candidates, tried, recovered, tried ? RetryCode(opaque) : "absent");
-    if (enabled && trace && (status != Result::Skipped || include_skipped)) {
+    if (!enabled || (!trace && !recovered) || (status == Result::Skipped && !include_skipped)) return;
+
+    // Both records describe the same decision. Exclude serialization, lock waits and both appends.
+    using namespace std::chrono;
+    const auto elapsed_us = duration_cast<microseconds>(steady_clock::now() - started).count();
+    const auto timestamp = system_clock::now().time_since_epoch();
+    if (trace) {
         bool ok = false;
         try {
-            using namespace std::chrono;
             const auto path = lfn.substr(0, lfn.find_first_of("?#"));
-            const auto now = system_clock::now();
-            nlohmann::json record = {{"timestamp_us", duration_cast<microseconds>(now.time_since_epoch()).count()},
-                                     {"elapsed_us", duration_cast<microseconds>(steady_clock::now() - started).count()},
+            nlohmann::json record = {{"timestamp_us", duration_cast<microseconds>(timestamp).count()},
+                                     {"elapsed_us", elapsed_us},
                                      {"lfn", path.starts_with('/') ? path : ""},
                                      {"client_host", Identifier(client ? client->host : nullptr)},
                                      {"session", Identifier(client ? client->tident : nullptr, true)},
@@ -162,37 +166,34 @@ void OpenVerifyFallback::Finish(OpenVerifyMetrics& metrics, XrdSysError& log, co
         }
         metrics.RecordTraceWrite(ok);
     }
-    if (!enabled || !recovered || (status == Result::Skipped && !include_skipped)) return;
+    if (!recovered) return;
 
     bool written = false;
     try {
-        using namespace std::chrono;
-        const auto now = steady_clock::now();
         // Only the normalized path and a parsed gateway authority are eligible for logging.
         // Never serialize opaque CGI, candidate URLs, raw errors or client credentials.
         const auto path = lfn.substr(0, lfn.find_first_of("?#"));
         const bool safe_host = gateway.find_first_of("/@?#") == std::string::npos;
-        nlohmann::json event = {
-            {"timestamp_ms", duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count()},
-            {"lfn", !path.empty() && path.front() == '/' ? path : ""},
-            {"protocol", davs ? "davs" : "root"},
-            {"reason", kFallbackReasons[static_cast<size_t>(status)]},
-            {"rucio_http_status", evidence.http_status},
-            {"rucio_cache_hit", from_cache},
-            {"rucio_pfns", evidence.pfns},
-            {"rucio_candidates", candidates},
-            {"filtered_scheme", evidence.wrong_scheme},
-            {"filtered_tape", evidence.tape},
-            {"invalid_pfns", evidence.invalid},
-            {"client_tried", tried},
-            {"quarantined", quarantined},
-            {"negative_cache", negative_cache},
-            {"failed_attempts", failed},
-            {"cmsd_host", safe_host ? gateway : ""},
-            {"cmsd_attempts", cmsd_attempts},
-            {"disposition", terminal.disposition},
-            {"lookup_us", duration_cast<microseconds>(listed - started).count()},
-            {"elapsed_us", duration_cast<microseconds>(now - started).count()}};
+        nlohmann::json event = {{"timestamp_ms", duration_cast<milliseconds>(timestamp).count()},
+                                {"lfn", !path.empty() && path.front() == '/' ? path : ""},
+                                {"protocol", davs ? "davs" : "root"},
+                                {"reason", kFallbackReasons[static_cast<size_t>(status)]},
+                                {"rucio_http_status", evidence.http_status},
+                                {"rucio_cache_hit", from_cache},
+                                {"rucio_pfns", evidence.pfns},
+                                {"rucio_candidates", candidates},
+                                {"filtered_scheme", evidence.wrong_scheme},
+                                {"filtered_tape", evidence.tape},
+                                {"invalid_pfns", evidence.invalid},
+                                {"client_tried", tried},
+                                {"quarantined", quarantined},
+                                {"negative_cache", negative_cache},
+                                {"failed_attempts", failed},
+                                {"cmsd_host", safe_host ? gateway : ""},
+                                {"cmsd_attempts", cmsd_attempts},
+                                {"disposition", terminal.disposition},
+                                {"lookup_us", duration_cast<microseconds>(listed - started).count()},
+                                {"elapsed_us", elapsed_us}};
         if (status == Result::Empty) event["empty_cause"] = evidence.EmptyCauseLabel();
         written = Append(event.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
     } catch (...) {

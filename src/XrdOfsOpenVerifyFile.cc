@@ -590,7 +590,8 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 addTried(hostPort, fallback.cmsd_added);
                 break;
         }
-        if (accepted) fallback.gateway = std::move(hostPort);
+        // On exhaustion the last redirect still goes to the client, without a checked recovery.
+        if (accepted || (fallback.trace && retry_count == max_retries)) fallback.gateway = std::move(hostPort);
     }
 
     OpenVerifyFinish finish = OpenVerifyFinish::Other;

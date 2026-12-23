@@ -218,7 +218,10 @@ names, process numbers and network addresses. Keep them out of Prometheus.
 
 Group events by redirector, nonempty `session`, `client_host` and `lfn`
 in `timestamp_us` order. Check whether a previous `gateway` appears in the
-next open's `incoming_matches`. This array contains only Rucio candidates
+next open's `incoming_matches`. For `retry_exhausted`, the trace records the
+last CMSD gateway returned to the client without counting a checked recovery.
+The trace and recovery record share a decision timestamp and elapsed time
+captured before either file write. `incoming_matches` contains only Rucio candidates
 skipped because of the incoming list. The raw list and CGI are never saved.
 `ov_rucio_added` and `ov_cmsd_added` record distinct endpoints added to
 OpenVerify's local list during this open, before normalization for CMSD.
