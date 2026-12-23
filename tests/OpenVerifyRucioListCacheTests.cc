@@ -88,11 +88,13 @@ void Test_EmptyCached() {
     cfg.max_entries = 4;
     OpenVerifyRucioListCache cache(cfg);
     const auto t0 = Clock::time_point{};
-    cache.Put("/store/missing.root", "root", OpenVerifyRucioLookupResult::Empty, {}, t0);
+    cache.Put("/store/missing.root", "root", OpenVerifyRucioLookupResult::Empty, {}, t0,
+              {.http_status = 200, .pfns = 2, .tape = 2});
     const auto hit = cache.Get("/store/missing.root", "root", t0);
     Expect(hit.hit, "Empty: hit");
     Expect(hit.status == OpenVerifyRucioLookupResult::Empty, "Empty: status");
     Expect(hit.candidates.empty(), "Empty: no pfns");
+    Expect(hit.evidence.http_status == 200 && hit.evidence.tape == 2, "cached empty preserves diagnostics");
 }
 
 void Test_ErrorNotCached() {

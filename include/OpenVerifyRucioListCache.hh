@@ -33,6 +33,7 @@ class OpenVerifyRucioListCache {
         bool hit{false};
         OpenVerifyRucioLookupResult status{OpenVerifyRucioLookupResult::Ok};
         std::vector<OpenVerifyRucioCandidate> candidates;
+        OpenVerifyRucioEvidence evidence;
     };
 
     explicit OpenVerifyRucioListCache(OpenVerifyRucioListCacheConfig cfg = {});
@@ -47,7 +48,8 @@ class OpenVerifyRucioListCache {
     // Stores Ok (with candidates) and Empty only. Other statuses are ignored.
     void Put(const std::string& lfn, const std::string& scheme, OpenVerifyRucioLookupResult status,
              const std::vector<OpenVerifyRucioCandidate>& candidates,
-             std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+             std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now(),
+             OpenVerifyRucioEvidence evidence = {});
 
     std::size_t Size() const;
     void Reset();
@@ -66,6 +68,7 @@ class OpenVerifyRucioListCache {
     struct Entry {
         OpenVerifyRucioLookupResult status{OpenVerifyRucioLookupResult::Ok};
         std::vector<OpenVerifyRucioCandidate> candidates;
+        OpenVerifyRucioEvidence evidence;
         std::chrono::steady_clock::time_point expiry{};
     };
 

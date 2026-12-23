@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.11
+Version:        0.5.12
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -57,6 +57,10 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Wed Dec 23 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.12-1
+- Add optional JSONL audit records for checked CMSD recoveries, including configurable Rucio skips.
+- Expose routing outcomes, empty Rucio result causes and audit writes in Prometheus.
+
 * Tue Dec 22 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.11-1
 - Use metrics for routine opens and XRootD debug mode for probe failures and locate misses.
 

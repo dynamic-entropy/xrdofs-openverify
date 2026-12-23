@@ -356,6 +356,75 @@ returns false until the hold expires.
 
 ---
 
+## CMSD dependency
+
+These counters use the `xrootd_openverify_` prefix and the existing optional
+`xrootd_instance` label. All combinations are exported at zero on startup.
+No LFN, raw error, user name, gateway or arbitrary path component becomes a
+label. The counters work with [audit logging](../README.md#cmsd-recovery-audit)
+off. They measure decisions on the Rucio-first read path. Observe mode,
+disabled lookups, writes, and `SKIP_PREFIX` passthroughs are outside this cohort.
+
+| Counter | Labels | Counts |
+|---|---|---|
+| `checked_total` | `route`, `protocol`, `namespace` | Verified and positive-cache accepts. `rucio` is a direct candidate, `cmsd` follows a lookup, and `ignored` follows deliberate `RUCIO_IGNORE_PREFIX` bypass. |
+| `cmsd_fallback_total` | `reason`, `protocol`, `outcome` | One terminal result per open that entered fallback, regardless of internal retries. |
+| `cmsd_recovered_total` | `reason`, `protocol`, `disposition` | The verified and cached subset of fallback. Never add this to the fallback total. |
+| `rucio_empty_total` | `cause`, `protocol` | Empty lists, including cached ones, for every terminal outcome. |
+| `audit_records_total` | `result` | Audit append attempts, `written` or `failed`. A failure emits one warning per process and leaves routing unchanged. |
+
+`protocol` is the requested Rucio scheme (`root` or `davs`). The fixed
+namespace labels are `/store/data`, `/store/mc`, `/store/hidata`, `/store/group`,
+`/store/user`, `/store/unmerged`, `/store/relval`, `/store/test`, `/store/himc`,
+`/tmp` and `other`. Prefix matching respects path components.
+
+Reasons are `empty`, `exhausted`, `auth_error`, `timeout`, `error` and
+`skipped`. Exhaustion means candidates were returned but none was accepted.
+The sum of exhausted recoveries matches `rucio_exhausted_recovered_total`.
+`skipped` counts intentional ignore-prefix routes separately. Outcomes are
+`cmsd_verified`, `cmsd_cache`, `cmsd_unverified`, `stall`, `cmsd_error`,
+`retry_exhausted`, `transit`, `cmsd_ok` and `other`. A stall ends one open.
+A retry by the client increments the counts again.
+
+The cause of an empty result is observable only within the returned response.
+`http_404` identifies an HTTP 404. `no_pfns` covers an empty body, an empty
+list or no PFN entries. `parse_error` covers invalid JSON or unexpected record
+shape. `scheme_filtered`, `tape_filtered`, `invalid_pfn` and `mixed_filters`
+describe client-side exclusions. Rucio may already filter by scheme, state
+or availability before replying. None of these proves that a DID is absent.
+A cache hit retains the original response's status and filter counts.
+
+### Queries
+
+Percentage of checked accepts that needed CMSD after a Rucio lookup, excluding
+deliberate bypasses. A zero denominator means no traffic in that cohort.
+This measures routing dependency, not the predicted client failure rate.
+
+```promql
+100 * sum by (namespace, protocol) (rate(xrootd_openverify_checked_total{route="cmsd"}[1h]))
+  / sum by (namespace, protocol) (rate(xrootd_openverify_checked_total{route=~"rucio|cmsd"}[1h]))
+```
+
+CMSD recoveries by cause, including bypasses. Use `reason="empty"` to
+compare against historical empty-then-success counts. For a count over a
+window, Prometheus extrapolates `increase` at the window boundaries.
+
+```promql
+sum by (reason, protocol, disposition) (increase(xrootd_openverify_cmsd_recovered_total[24h]))
+```
+
+Outcomes of empty results, including stalls and unverified redirects.
+
+```promql
+sum by (outcome, protocol) (rate(xrootd_openverify_cmsd_fallback_total{reason="empty"}[1h]))
+```
+
+Check for dropped audit records before comparing LFNs with historical data.
+
+```promql
+increase(xrootd_openverify_audit_records_total{result="failed"}[1h]) > 0
+```
+
 ## Example PromQL
 
 ### Developer

@@ -5,12 +5,15 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+#include "OpenVerifyRouting.hh"
 
 class OpenVerifyHostReliability;
 
@@ -188,6 +191,9 @@ class OpenVerifyMetrics {
     // After rucio exhaust, cmsd openverify accepted (recovery). Subset of exhausted;
     // excludes soft-fail→cmsd and exhaust where cmsd also fails.
     void RecordRucioExhaustedRecovered();
+    void RecordRouting(OpenVerifyRucioLookupResult reason, bool davs, const OpenVerifyTerminal& terminal,
+                       const OpenVerifyRucioEvidence& evidence, const std::string& lfn);
+    void RecordAuditWrite(bool success);
     // After rucio exhaust, cmsd accepted: was that host already in the Rucio PFN list?
     // result: overlap | catalog_disagree (diagnostic; sum equals recovered).
     void RecordRucioCmsdCompare(const std::string& result);
@@ -316,6 +322,18 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_static_fallback_transit{0};
     std::atomic<uint64_t> m_retry_exhausted{0};
 
+    static constexpr const char* kNamespaces[] = {
+        "/store/data",   "/store/mc",   "/store/hidata", "/store/group", "/store/user", "/store/unmerged",
+        "/store/relval", "/store/test", "/store/himc",   "/tmp",         "other"};
+    static constexpr const char* kRoutes[] = {"rucio", "cmsd", "ignored"};
+    std::atomic<uint64_t> m_checked[2][std::size(kRoutes)][std::size(kNamespaces)]{};
+    // Fixed label sets only. The first two outcomes are verified and cache recoveries.
+    static constexpr const char* kFallbackOutcomes[] = {"cmsd_verified", "cmsd_cache", "cmsd_unverified",
+                                                        "stall",         "cmsd_error", "retry_exhausted",
+                                                        "transit",       "cmsd_ok",    "other"};
+    std::atomic<uint64_t> m_fallback[2][std::size(kFallbackReasons)][std::size(kFallbackOutcomes)]{};
+    std::atomic<uint64_t> m_empty_causes[2][std::size(kEmptyCauses)]{};
+    std::atomic<uint64_t> m_audit_written{0}, m_audit_failed{0};
     std::atomic<uint64_t> m_rucio_lookup_ok{0};
     std::atomic<uint64_t> m_rucio_lookup_empty{0};
     std::atomic<uint64_t> m_rucio_lookup_auth_error{0};

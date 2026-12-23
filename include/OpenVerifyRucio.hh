@@ -8,9 +8,9 @@
 #include <string>
 #include <vector>
 
-#include "XrdSys/XrdSysError.hh"
-
+#include "OpenVerifyRouting.hh"
 #include "OpenVerifyRucioCurlPool.hh"
+#include "XrdSys/XrdSysError.hh"
 
 class OpenVerifyRucioSelector;
 
@@ -43,19 +43,10 @@ struct OpenVerifyRucioCandidate {
     int priority{0};
 };
 
-enum class OpenVerifyRucioLookupResult {
-    Ok = 0,
-    Empty,
-    AuthError,
-    Timeout,
-    Error,
-    Disabled,
-    Skipped,  // LFN matched XRD_OPENVERIFY_RUCIO_IGNORE_PREFIX; no REST call
-};
-
 struct OpenVerifyRucioListResult {
     OpenVerifyRucioLookupResult status{OpenVerifyRucioLookupResult::Disabled};
     std::vector<OpenVerifyRucioCandidate> candidates;
+    OpenVerifyRucioEvidence evidence;
     bool from_cache{false};
     std::string skip_reason;  // matched ignore prefix when status==Skipped
 };
@@ -79,7 +70,8 @@ bool OpenVerifyRucioParsePfn(const std::string& pfn, std::string& host, int& por
 // Tape PFNs must not be verified or redirected to (often same gateway host as Disk).
 bool OpenVerifyRucioIsTapeCandidate(const OpenVerifyRucioCandidate& c);
 std::vector<OpenVerifyRucioCandidate> OpenVerifyRucioParseReplicasJson(const std::string& body,
-                                                                      const std::string& want_scheme);
+                                                                       const std::string& want_scheme,
+                                                                       OpenVerifyRucioEvidence* evidence = nullptr);
 // Comma-separated LFN prefixes from XRD_OPENVERIFY_RUCIO_IGNORE_PREFIX.
 std::vector<std::string> OpenVerifyRucioParseIgnorePrefixes(const std::string& spec);
 // Matching ignore prefix, or empty if the LFN is not skipped. Path-component match after

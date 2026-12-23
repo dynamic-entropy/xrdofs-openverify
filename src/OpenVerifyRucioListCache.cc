@@ -76,6 +76,7 @@ OpenVerifyRucioListCache::Lookup OpenVerifyRucioListCache::Get(const std::string
 
     out.hit = true;
     out.status = it->second.first.status;
+    out.evidence = it->second.first.evidence;
     out.candidates = it->second.first.candidates;
     return out;
 }
@@ -83,7 +84,7 @@ OpenVerifyRucioListCache::Lookup OpenVerifyRucioListCache::Get(const std::string
 void OpenVerifyRucioListCache::Put(const std::string& lfn, const std::string& scheme,
                                    OpenVerifyRucioLookupResult status,
                                    const std::vector<OpenVerifyRucioCandidate>& candidates,
-                                   std::chrono::steady_clock::time_point now) {
+                                   std::chrono::steady_clock::time_point now, OpenVerifyRucioEvidence evidence) {
     if (!Enabled()) return;
     if (status != OpenVerifyRucioLookupResult::Ok && status != OpenVerifyRucioLookupResult::Empty) {
         return;
@@ -94,6 +95,7 @@ void OpenVerifyRucioListCache::Put(const std::string& lfn, const std::string& sc
 
     Entry e;
     e.status = status;
+    e.evidence = evidence;
     e.candidates = candidates;
     e.expiry = now + m_ttl;
 

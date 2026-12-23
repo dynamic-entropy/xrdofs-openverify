@@ -12,6 +12,7 @@ find_package(CURL REQUIRED)
 find_package(nlohmann_json 3.2.0 REQUIRED)
 
 add_library(XrdOfsOpenVerify SHARED
+    src/OpenVerifyAudit.cc
     src/XrdOfsOpenVerifyFile.cc
     src/XrdOfsOpenVerifyFileSystem.cc
     src/OpenVerifyCache.cpp
@@ -58,6 +59,7 @@ add_test(NAME openverify_log_default COMMAND ${CMAKE_COMMAND} -E env --unset=XRD
 set_tests_properties(openverify_log_default PROPERTIES
     PASS_REGULAR_EXPRESSION "WARN: openverify cmsd_error .*path=/broken"
     FAIL_REGULAR_EXPRESSION "/missing|/stall|DEBUG:|INFO:")
+add_test(NAME openverify_audit_open COMMAND openverify_log_tests audit)
 add_test(NAME openverify_log_debug COMMAND openverify_log_tests)
 set_tests_properties(openverify_log_debug PROPERTIES
     ENVIRONMENT "XRDDEBUG=1"
@@ -211,3 +213,10 @@ target_include_directories(openverify_metrics_tests
 )
 
 add_test(NAME openverify_metrics_tests COMMAND openverify_metrics_tests)
+
+add_executable(openverify_audit_tests tests/OpenVerifyAuditTests.cc)
+target_include_directories(openverify_audit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(openverify_audit_tests PRIVATE XrdOfsOpenVerify XRootD::XrdUtils nlohmann_json::nlohmann_json)
+foreach(mode off on skipped)
+    add_test(NAME openverify_audit_${mode} COMMAND openverify_audit_tests ${mode})
+endforeach()
