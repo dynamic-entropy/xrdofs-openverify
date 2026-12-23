@@ -208,7 +208,7 @@ counter definitions, empty-result caveats and example queries.
 
 Enable `XRD_OPENVERIFY_AUDIT=1` and set `XRD_OPENVERIFY_AUDIT_TRACE_PERCENT=5`
 to trace a stable sample of approximately 5% of normalized LFNs. The default
-is 0. Invalid percentages disable tracing. Every eligible open of a selected
+is 0. Invalid percentages disable sampling. Every eligible open of a selected
 file is logged, so a hot file can account for more than 5% of requests.
 The trace includes direct Rucio decisions, retries, stalls and errors.
 It follows `AUDIT_INCLUDE_SKIPPED` for ignored prefixes and excludes full
@@ -216,20 +216,34 @@ verification bypasses. The separate file appends `.trace.jsonl` to the
 audit path. Rotate and protect both files. Session IDs can contain login
 names, process numbers and network addresses. Keep them out of Prometheus.
 
+Starting in 0.5.14, `XRD_OPENVERIFY_AUDIT_TRACE_EXHAUSTED=1` also traces
+every verified or cached CMSD recovery after Rucio candidate exhaustion.
+It defaults to off and requires auditing. It works even at 0% sampling.
+An open matching both rules produces one trace. Check `sampled_lfn` and
+`exhausted_recovery` to see which rules matched. An unsampled file may
+lack earlier redirects. Empty results, stalls and unsuccessful fallbacks
+remain subject to sampling. Set both trace controls to zero to stop tracing.
+
 Group events by redirector, nonempty `session`, `client_host` and `lfn`
 in `timestamp_us` order. Check whether a previous `gateway` appears in the
 next open's `incoming_matches`. For `retry_exhausted`, the trace records the
 last CMSD gateway returned to the client without counting a checked recovery.
 The trace and recovery record share a decision timestamp and elapsed time
 captured before either file write. `incoming_matches` contains only Rucio candidates
-skipped because of the incoming list. The raw list and CGI are never saved.
+skipped because of the incoming list. The separate `incoming_hosts` array includes
+other reported hops such as managers and data servers. It keeps up to 32
+dotted DNS names and IP addresses in request order, stripping ports and
+omitting URLs, single-label names and cluster tokens. Raw CGI is never saved.
 `ov_rucio_added` and `ov_cmsd_added` record distinct endpoints added to
 OpenVerify's local list during this open, before normalization for CMSD.
 The last addition might never be sent if retries end. Each array is limited
 to 32 entries. `hosts_truncated` flags overflow.
 
-`incoming_triedrc` reports a recognized upstream retry code, `absent` or
-`other`. A manager can be listed alongside the server that failed.
+`incoming_triedrc` reports the latest comma-separated code, matching CMSD.
+`incoming_triedrc_history` preserves the last 32 entries in order and
+`triedrc_truncated` flags overflow. Unknown values become `other`. An
+absent key produces `absent` and an empty history. Hosts and codes need
+not correspond one-to-one. A manager can be listed alongside a failed server.
 A session may belong to a proxy, and reconnects may change the session.
 Only client or storage logs can establish a particular read failure.
 The trace captures routing decisions and leaves retry policy unchanged.

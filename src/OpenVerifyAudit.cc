@@ -1,9 +1,11 @@
 #include "OpenVerifyAudit.hh"
 
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -63,22 +65,97 @@ std::string Identifier(const char* raw, bool session = false) {
     return std::string(value);
 }
 
-const char* RetryCode(const char* opaque) {
-    if (!opaque) return "absent";
-    std::string_view query(opaque);
+// XrdCl appends codes across redirects. XrdCmsFinder uses the last component.
+// A null view means no triedrc key. An explicitly empty value is unknown.
+std::string_view RetryCodes(const char* opaque) {
+    std::string_view query(opaque ? opaque : "");
     if (query.starts_with('?')) query.remove_prefix(1);
     while (!query.empty()) {
         const auto end = query.find('&');
         const auto entry = query.substr(0, end);
-        if (entry.starts_with("triedrc=")) {
-            for (auto code : {"enoent", "ioerr", "fserr", "srverr", "resel"})
-                if (entry.substr(8) == code) return code;
-            return "other";
-        }
+        if (entry.starts_with("triedrc=")) return entry.substr(8);
         if (end == query.npos) break;
         query.remove_prefix(end + 1);
     }
-    return "absent";
+    return {};
+}
+
+const char* RetryCode(std::string_view value) {
+    for (auto code : {"enoent", "ioerr", "fserr", "srverr", "resel"})
+        if (value == code) return code;
+    return "other";
+}
+
+const char* LatestCode(std::string_view codes) {
+    if (!codes.data()) return "absent";
+    const auto last = codes.rfind(',');
+    return RetryCode(last == codes.npos ? codes : codes.substr(last + 1));
+}
+
+constexpr size_t kTraceLimit = 32;
+
+// Keep the tail, including the latest code, without copying arbitrary CGI values.
+nlohmann::json CodeHistory(std::string_view codes, bool& truncated) {
+    auto history = nlohmann::json::array();
+    if (!codes.data()) return history;
+    while (true) {
+        const auto comma = codes.rfind(',');
+        history.push_back(RetryCode(comma == codes.npos ? codes : codes.substr(comma + 1)));
+        if (comma == codes.npos) break;
+        if (history.size() == kTraceLimit) {
+            truncated = true;
+            break;
+        }
+        codes = codes.substr(0, comma);
+    }
+    std::reverse(history.begin(), history.end());
+    return history;
+}
+
+// Only plain DNS names and IP addresses are eligible. Never serialize opaque
+// tokens, cluster IDs, URL credentials, paths or query strings.
+std::string IncomingHost(std::string_view token) {
+    if (token.empty() || token.size() > 270 || token.find_first_of("/@?#&=%") != token.npos) return {};
+    auto host = NormalizeCmsdTriedEntry(std::string(token));
+    if (host.empty() || host.front() == '+') return {};
+    if (host.front() == '[' && host.back() == ']') {
+        in6_addr addr{};
+        return inet_pton(AF_INET6, host.substr(1, host.size() - 2).c_str(), &addr) == 1 ? host : "";
+    }
+    if (host.back() == '.') host.pop_back();
+    if (host.find_first_not_of("0123456789.") == host.npos) {
+        in_addr addr{};
+        return inet_pton(AF_INET, host.c_str(), &addr) == 1 ? host : "";
+    }
+    if (host.size() > 253 || host.find('.') == host.npos ||
+        host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.") != host.npos)
+        return {};
+    std::string_view rest(host);
+    while (true) {
+        const auto dot = rest.find('.');
+        const auto label = rest.substr(0, dot);
+        if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-') return {};
+        if (dot == rest.npos) return host;
+        rest.remove_prefix(dot + 1);
+    }
+}
+
+nlohmann::json IncomingHosts(std::string_view list, bool& truncated) {
+    auto hosts = nlohmann::json::array();
+    while (!list.empty()) {
+        const auto comma = list.find(',');
+        auto host = IncomingHost(list.substr(0, comma));
+        if (!host.empty()) {
+            if (hosts.size() == kTraceLimit) {
+                truncated = true;
+                break;
+            }
+            hosts.push_back(host);
+        }
+        if (comma == list.npos) break;
+        list.remove_prefix(comma + 1);
+    }
+    return hosts;
 }
 
 nlohmann::json Hosts(const std::vector<std::string>& values) {
@@ -92,12 +169,17 @@ nlohmann::json Hosts(const std::vector<std::string>& values) {
 }  // namespace
 
 void OpenVerifyFallback::TraceHost(std::vector<std::string>& hosts, const std::string& value) {
-    if (!trace) return;
-    if (hosts.size() >= 32) {
+    if (!trace && !(status == OpenVerifyRucioLookupResult::Ok && TraceExhausted())) return;
+    if (hosts.size() >= kTraceLimit) {
         hosts_truncated = true;
         return;
     }
     hosts.push_back(value);
+}
+
+bool OpenVerifyFallback::TraceExhausted() {
+    static const bool enabled = Enabled("XRD_OPENVERIFY_AUDIT") && Enabled("XRD_OPENVERIFY_AUDIT_TRACE_EXHAUSTED");
+    return enabled;
 }
 
 bool OpenVerifyFallback::TraceSelected(const std::string& lfn) {
@@ -128,18 +210,26 @@ void OpenVerifyFallback::Finish(OpenVerifyMetrics& metrics, XrdSysError& log, co
     static const bool enabled = Enabled("XRD_OPENVERIFY_AUDIT");
     static const bool include_skipped = Enabled("XRD_OPENVERIFY_AUDIT_INCLUDE_SKIPPED");
     const bool recovered = terminal.record_accept && std::strcmp(terminal.source, "cmsd") == 0;
-    if (status == Result::Ok && std::strcmp(terminal.source, "rucio") != 0)
-        metrics.RecordExhaustion(candidates, tried, recovered, tried ? RetryCode(opaque) : "absent");
-    if (!enabled || (!trace && !recovered) || (status == Result::Skipped && !include_skipped)) return;
+    const bool exhausted = status == Result::Ok && std::strcmp(terminal.source, "rucio") != 0;
+    const bool exhausted_recovery = exhausted && recovered;
+    const bool write_trace = trace || (exhausted_recovery && TraceExhausted());
+    const auto codes = (write_trace || (exhausted && tried)) ? RetryCodes(opaque) : std::string_view{};
+    if (exhausted) metrics.RecordExhaustion(candidates, tried, recovered, LatestCode(codes));
+    if (!enabled || (!write_trace && !recovered) || (status == Result::Skipped && !include_skipped)) return;
 
     // Both records describe the same decision. Exclude serialization, lock waits and both appends.
     using namespace std::chrono;
     const auto elapsed_us = duration_cast<microseconds>(steady_clock::now() - started).count();
     const auto timestamp = system_clock::now().time_since_epoch();
-    if (trace) {
+    if (write_trace) {
         bool ok = false;
         try {
             const auto path = lfn.substr(0, lfn.find_first_of("?#"));
+            const auto incoming = TriedCgiValue(opaque);
+            bool truncated = hosts_truncated;
+            bool codes_truncated = false;
+            const auto history = CodeHistory(codes, codes_truncated);
+            const auto incoming_hosts = IncomingHosts(incoming, truncated);
             nlohmann::json record = {{"timestamp_us", duration_cast<microseconds>(timestamp).count()},
                                      {"elapsed_us", elapsed_us},
                                      {"lfn", path.starts_with('/') ? path : ""},
@@ -151,12 +241,17 @@ void OpenVerifyFallback::Finish(OpenVerifyMetrics& metrics, XrdSysError& log, co
                                      {"gateway", Identifier(gateway.c_str())},
                                      {"rucio_candidates", candidates},
                                      {"incoming_match_count", tried},
-                                     {"incoming_tried", !TriedCgiValue(opaque).empty()},
-                                     {"incoming_triedrc", RetryCode(opaque)},
+                                     {"sampled_lfn", trace},
+                                     {"exhausted_recovery", exhausted_recovery},
+                                     {"incoming_tried", !incoming.empty()},
+                                     {"incoming_hosts", incoming_hosts},
+                                     {"incoming_triedrc_history", history},
+                                     {"triedrc_truncated", codes_truncated},
+                                     {"incoming_triedrc", LatestCode(codes)},
                                      {"incoming_matches", Hosts(incoming_matches)},
                                      {"ov_rucio_added", Hosts(rucio_added)},
                                      {"ov_cmsd_added", Hosts(cmsd_added)},
-                                     {"hosts_truncated", hosts_truncated},
+                                     {"hosts_truncated", truncated},
                                      {"failed_attempts", failed},
                                      {"negative_cache", negative_cache},
                                      {"quarantined", quarantined}};
@@ -164,7 +259,7 @@ void OpenVerifyFallback::Finish(OpenVerifyMetrics& metrics, XrdSysError& log, co
         } catch (...) {
             // Trace failures must not suppress the recovery record.
         }
-        metrics.RecordTraceWrite(ok);
+        metrics.RecordTraceWrite(ok, exhausted_recovery);
     }
     if (!recovered) return;
 

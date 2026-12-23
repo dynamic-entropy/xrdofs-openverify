@@ -20,7 +20,7 @@ existing dashboard without that variable leaves `${DS_PROMETHEUS}` as a literal 
 
 For **CMSD retirement readiness**, select the canary scrape target and XRootD
 instance. The protocol filter applies to routing panels. Prefix, audit and retry
-panels cover all protocols. The retry row requires 0.5.13 or later. The two headline percentages divide checked
+panels cover all protocols. The retry row requires 0.5.13 or later. Recovery trace coverage requires 0.5.14. The two headline percentages divide checked
 accepts after a lookup between Rucio and CMSD. Review intentional skips,
 SAM bypasses and unsuccessful attempts separately before retiring CMSD.
 The 7-day and 30-day values use available samples ending at the selected
@@ -408,13 +408,14 @@ A cache hit retains the original response's status and filter counts.
 
 The counters below cover all protocols. The first two work with tracing
 disabled. The [client trace](../README.md#sampled-client-retry-trace)
-provides the corresponding per-file evidence for sampled LFNs.
+provides per-file evidence for sampled LFNs and optionally all exhausted recoveries.
 
 | Counter | Labels | Counts |
 |---|---|---|
 | `exhaustion_total` | `source`, `recovered` | One per exhausted open. `incoming_only` means every candidate matched the incoming tried list. `openverify_only` means all were excluded locally. `mixed` involves both. `recovered="yes"` selects verified and cached CMSD recoveries. |
-| `incoming_retry_total` | `code` | One per exhausted open with at least one incoming match. The reported `triedrc` is bounded to `enoent`, `ioerr`, `fserr`, `srverr`, `resel`, `absent` or `other`. A code applies to the request and cannot be attributed to every listed host. |
-| `trace_records_total` | `result` | Sampled trace append attempts, `written` or `failed`. Recovery write counters remain independent. |
+| `incoming_retry_total` | `code` | One per exhausted open with at least one incoming match. From 0.5.14 the last comma-separated `triedrc` value is used. Earlier versions grouped combined codes under `other`. Labels are bounded to `enoent`, `ioerr`, `fserr`, `srverr`, `resel`, `absent` or `other`. A code applies to the request and cannot be attributed to every listed host. |
+| `trace_records_total` | `result` | Client trace append attempts, `written` or `failed`. An open selected by both trace rules counts once. |
+| `exhausted_trace_records_total` | `result` | Subset of trace writes for checked recoveries after candidate exhaustion (0.5.14+). Divide successful writes by `exhaustion_total{recovered="yes"}` over the same time range to measure coverage. |
 
 ### Queries
 

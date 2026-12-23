@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.13
+Version:        0.5.14
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -57,6 +57,10 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Wed Dec 23 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.14-1
+- Report the latest retry code and trace bounded retry histories and incoming hosts.
+- Optionally trace every checked CMSD recovery after candidate exhaustion and measure coverage.
+
 * Wed Dec 23 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.13-1
 - Separate incoming exclusions from OpenVerify decisions and count reported retry codes.
 - Add optional per-file sampling of client sessions and redirect decisions in a private trace.

@@ -21,13 +21,15 @@ struct OpenVerifyFallback {
     int negative_cache{0};
     int failed{0};
     std::string gateway;
-    // Trace only sampled LFNs. Never retain the incoming CGI or identity beyond open().
+    // Sampled LFNs and optional exhaustive recovery tracing share one record. Never retain the incoming CGI or identity
+    // beyond open().
     bool trace{false};
     std::vector<std::string> incoming_matches;
     std::vector<std::string> rucio_added;
     std::vector<std::string> cmsd_added;
     bool hosts_truncated{false};
     void TraceHost(std::vector<std::string>& hosts, const std::string& value);
+    static bool TraceExhausted();
     static bool TraceSelected(const std::string& lfn);
     std::chrono::steady_clock::time_point started;
     std::chrono::steady_clock::time_point listed;

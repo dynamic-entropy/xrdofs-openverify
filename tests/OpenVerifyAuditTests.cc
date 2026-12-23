@@ -29,6 +29,7 @@ int main(int argc, char** argv) {
     const std::string mode = argv[1];
     const bool enabled = mode != "off";
     const bool skipped = mode == "skipped";
+    const bool exhaustive = mode == "exhausted";
     char dir[] = "/tmp/openverify-audit-XXXXXX";
     if (!mkdtemp(dir)) return 1;
     const std::string path = std::string(dir) + "/audit.jsonl";
@@ -40,6 +41,8 @@ int main(int argc, char** argv) {
     if (enabled) setenv("XRD_OPENVERIFY_AUDIT", "1", 1);
     setenv("XRD_OPENVERIFY_AUDIT_INCLUDE_SKIPPED", skipped ? "1" : "0", 1);
     setenv("XRD_OPENVERIFY_AUDIT_TRACE_PERCENT", skipped ? "100" : "0", 1);
+    setenv("XRD_OPENVERIFY_AUDIT_TRACE_EXHAUSTED", exhaustive || skipped || !enabled ? "1" : "0", 1);
+    Check(OpenVerifyFallback::TraceExhausted() == (exhaustive || skipped), "exhaustion trace needs audit");
     Check(OpenVerifyFallback::TraceSelected("/store/data/test.root") == skipped, "trace selection");
     XrdSysLogger logger;
     XrdSysError log(&logger, "audit_test");
@@ -53,7 +56,8 @@ int main(int argc, char** argv) {
         auto finish = [&](Finish what, const char* kind, bool direct = false, bool transit = false) {
             auto terminal = ClassifyOpenTerminal(what, direct, transit, false, kind, false, 3, 3);
             f.Finish(metrics, log, "/store/data/a\"\nb?authz=SECRET", terminal, 2, nullptr,
-                     "?authz=SECRET&tried=old.example&triedrc=srverr");
+                     "?authz=SECRET&tried=old.example:1094,192.0.2.1,[2001:db8::1]:1094,+cluster,SECRET,"
+                     "root://SECRET@private.example/path,bad..example,+11kit.example&triedrc=srverr,SECRET,ioerr");
         };
         finish(Finish::Accepted, "verified");  // disabled
         f.status = Result::Ok;
@@ -74,6 +78,13 @@ int main(int argc, char** argv) {
             std::getline(trace, line);
             Check(nlohmann::json::parse(line).at("route") == "rucio" && line.find("SECRET") == std::string::npos,
                   "initial redirect");
+            const auto first = nlohmann::json::parse(line);
+            Check(first.at("incoming_hosts") ==
+                      nlohmann::json::array({"old.example", "192.0.2.1", "[2001:db8::1]", "kit.example"}),
+                  "safe incoming endpoints");
+            Check(first.at("incoming_triedrc_history") == nlohmann::json::array({"srverr", "other", "ioerr"}) &&
+                      first.at("incoming_triedrc") == "ioerr",
+                  "latest code and sanitized history");
             std::getline(trace, line);
             Check(nlohmann::json::parse(line).at("incoming_matches").size() == 2, "incoming only");
             std::getline(trace, line);
@@ -81,8 +92,7 @@ int main(int argc, char** argv) {
             Check(j.at("incoming_matches").size() == 1 && j.at("ov_rucio_added").at(0) == "two.example:1094",
                   "mixed provenance");
         }
-        // Leave the trace vectors populated to check that only counters drive the
-        // openverify_only attribution below, even when tracing is disabled.
+        // The next group exercises recovery audit selection independently of sampling.
         f.trace = false;
         f.tried = 0;
         f.status = Result::Empty;
@@ -102,7 +112,26 @@ int main(int argc, char** argv) {
         f.failed = 1;
         f.davs = true;
         f.from_cache = false;
+        f.trace = skipped;
+        f.incoming_matches.clear();
+        f.rucio_added.clear();
+        f.TraceHost(f.rucio_added, "bad.example:1094");
         finish(Finish::Accepted, "cache");
+        f.trace = false;
+        if (exhaustive || skipped) {
+            std::ifstream records(path + ".trace.jsonl");
+            std::string line;
+            int count = 0;
+            while (std::getline(records, line)) {
+                const auto event = nlohmann::json::parse(line);
+                if (!event.at("exhausted_recovery").get<bool>()) continue;
+                ++count;
+                Check(event.at("sampled_lfn") == skipped &&
+                          event.at("ov_rucio_added") == nlohmann::json::array({"bad.example:1094"}),
+                      "unsampled provenance and sample overlap");
+            }
+            Check(count == 1, "one trace per exhausted recovery");
+        }
         f.status = Result::Skipped;
         finish(Finish::Accepted, "verified");
 
@@ -148,6 +177,33 @@ int main(int argc, char** argv) {
             chmod(path.c_str(), 0644);
             finish(Finish::Accepted, "cache");
         }
+        if (exhaustive) {
+            f.status = Result::Ok;
+            f.tried = 3;
+            f.failed = f.negative_cache = 0;
+            f.rucio_added.clear();
+            f.TraceHost(f.incoming_matches, "server.example:1094");
+            std::string cgi = "tried=server.example";
+            for (int i = 0; i < 35; ++i) cgi += ",storage.example";
+            cgi += "&triedrc=";
+            for (int i = 0; i < 35; ++i) cgi += "ioerr,";
+            cgi += "enoent&token=SECRET";
+            auto terminal = ClassifyOpenTerminal(Finish::Accepted, false, false, false, "verified", false, 1, 3);
+            f.Finish(metrics, log, "/store/a", terminal, 1, nullptr, cgi.c_str());
+            std::ifstream records(path + ".trace.jsonl");
+            std::string line;
+            std::getline(records, line);
+            std::getline(records, line);
+            const auto j = nlohmann::json::parse(line);
+            Check(j.at("incoming_triedrc_history").size() == 32 && j.at("triedrc_truncated") == true &&
+                      j.at("incoming_triedrc_history").back() == "enoent" && j.at("incoming_triedrc") == "enoent",
+                  "truncation retains latest code");
+            Check(j.at("incoming_hosts").size() == 32 && j.at("hosts_truncated") == true &&
+                      j.at("incoming_matches").at(0) == "server.example:1094",
+                  "bounded hosts on forced recovery");
+            chmod((path + ".trace.jsonl").c_str(), 0644);
+            f.Finish(metrics, log, "/store/a", terminal, 1, nullptr, "tried=server.example");
+        }
         metrics.FlushNow();
         std::ifstream input(prom);
         const std::string body((std::istreambuf_iterator<char>(input)), {});
@@ -165,13 +221,17 @@ int main(int argc, char** argv) {
         sample(R"(exhaustion_total{source="incoming_only",recovered="no")", 1);
         sample(R"(exhaustion_total{source="mixed",recovered="no")", 1);
         sample(R"(exhaustion_total{source="openverify_only",recovered="yes")", 1);
-        sample(R"(incoming_retry_total{code="srverr")", 2);
-        sample(R"(trace_records_total{result="written")", skipped ? 3 : 0);
+        sample(R"(incoming_retry_total{code="ioerr")", 2);
+        sample(R"(incoming_retry_total{code="enoent")", exhaustive ? 1 : 0);
+        sample(R"(incoming_retry_total{code="absent")", exhaustive ? 1 : 0);
+        sample(R"(exhausted_trace_records_total{result="failed")", exhaustive ? 1 : 0);
+        sample(R"(exhausted_trace_records_total{result="written")", exhaustive ? 2 : skipped ? 1 : 0);
+        sample(R"(trace_records_total{result="written")", skipped ? 4 : exhaustive ? 2 : 0);
         sample(R"(rucio_empty_total{cause="http_404",protocol="root")", 6);
         sample(R"(checked_total{route="rucio",protocol="root",namespace="/store/data")", 1);
         sample(R"(checked_total{route="cmsd",protocol="root",namespace="/store/data")", 1);
         sample(R"(audit_records_total{result="written")", enabled ? 82 + skipped : 0);
-        sample(R"(audit_records_total{result="failed")", enabled ? 1 : 0);
+        sample(R"(audit_records_total{result="failed")", enabled ? 1 + 2 * exhaustive : 0);
         Check(body.find("SECRET") == std::string::npos, "no filename in labels");
     }
     std::filesystem::remove_all(dir);
