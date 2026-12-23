@@ -81,6 +81,8 @@ int main(int argc, char** argv) {
             Check(j.at("incoming_matches").size() == 1 && j.at("ov_rucio_added").at(0) == "two.example:1094",
                   "mixed provenance");
         }
+        // Leave the trace vectors populated to check that only counters drive the
+        // openverify_only attribution below, even when tracing is disabled.
         f.trace = false;
         f.tried = 0;
         f.status = Result::Empty;

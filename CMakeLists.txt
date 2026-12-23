@@ -54,7 +54,8 @@ enable_testing()
 
 add_executable(openverify_log_tests tests/OpenVerifyLogTests.cc)
 target_include_directories(openverify_log_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(openverify_log_tests PRIVATE XrdOfsOpenVerify XRootD::XrdServer XRootD::XrdUtils XRootD::XrdCl)
+target_link_libraries(openverify_log_tests PRIVATE XrdOfsOpenVerify XRootD::XrdServer XRootD::XrdUtils XRootD::XrdCl
+    nlohmann_json::nlohmann_json)
 add_test(NAME openverify_log_default COMMAND ${CMAKE_COMMAND} -E env --unset=XRDDEBUG $<TARGET_FILE:openverify_log_tests>)
 set_tests_properties(openverify_log_default PROPERTIES
     PASS_REGULAR_EXPRESSION "WARN: openverify cmsd_error .*path=/broken"
