@@ -165,7 +165,13 @@ void Test_UnverifiedPassthroughIsNotAnAccept() {
     metrics.RecordLocationSource("cmsd", "unverified");
     metrics.RecordOpenOutcome("cmsd_unverified");
 
+    metrics.RecordRucioGeo(OpenVerifyGeoLevel::Continent);
+    metrics.RecordRucioGeo(OpenVerifyGeoLevel::NotRanked);
+
     const std::string body = Exposition(metrics);
+    Expect(SampleValue(body, "xrootd_openverify_rucio_geo_total{level=\"continent\"") == 1, "geo level is counted");
+    Expect(SampleValue(body, "xrootd_openverify_rucio_geo_total{level=\"unknown\"") == 0,
+           "no geo sample for other selectors");
     Expect(SampleValue(body, "xrootd_openverify_opens_total{") == 4, "one opens_total sample per open");
     Expect(SampleValue(body, "xrootd_openverify_location_source_total{source=\"rucio\",disposition=\"verified\"") == 1,
            "verified rucio landing is its own series");

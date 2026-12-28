@@ -361,7 +361,14 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
             "xrootd_openverify_rucio_exhausted_total"
          << (m_instance_label.empty() ? std::string() : ("{xrootd_instance=\"" + m_instance_label + "\"}")) << " "
          << m_rucio_exhausted.load(std::memory_order_relaxed) << "\n"
-            "# HELP xrootd_openverify_rucio_exhausted_recovered_total Rucio PFN list exhausted then cmsd openverify accepted.\n"
+            "# HELP xrootd_openverify_rucio_geo_total Distance from the client to the accepted Rucio site (SELECT=geoip).\n"
+            "# TYPE xrootd_openverify_rucio_geo_total counter\n";
+    for (const auto level : {OpenVerifyGeoLevel::Country, OpenVerifyGeoLevel::Continent, OpenVerifyGeoLevel::World,
+                             OpenVerifyGeoLevel::Unknown}) {
+        body << "xrootd_openverify_rucio_geo_total{level=\"" << OpenVerifyGeoLevelLabel(level) << "\"" << lbl << "} "
+             << m_rucio_geo[static_cast<size_t>(level)].load(std::memory_order_relaxed) << "\n";
+    }
+    body << "# HELP xrootd_openverify_rucio_exhausted_recovered_total Rucio PFN list exhausted then cmsd openverify accepted.\n"
             "# TYPE xrootd_openverify_rucio_exhausted_recovered_total counter\n"
             "xrootd_openverify_rucio_exhausted_recovered_total"
          << (m_instance_label.empty() ? std::string() : ("{xrootd_instance=\"" + m_instance_label + "\"}")) << " "
@@ -1092,6 +1099,12 @@ void OpenVerifyMetrics::SetRucioListCacheEntries(std::size_t n) {
 void OpenVerifyMetrics::RecordRucioCandidates(size_t count) {
     if (count == 0) return;
     m_rucio_candidates.fetch_add(static_cast<uint64_t>(count), std::memory_order_relaxed);
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::RecordRucioGeo(OpenVerifyGeoLevel level) {
+    if (level == OpenVerifyGeoLevel::NotRanked) return;
+    m_rucio_geo[static_cast<size_t>(level)].fetch_add(1, std::memory_order_relaxed);
     NoteUpdate();
 }
 

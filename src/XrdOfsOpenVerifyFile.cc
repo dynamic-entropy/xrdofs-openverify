@@ -222,7 +222,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     // Observe: no Rucio either, so the client always gets the unchanged cmsd redirect.
     if (!m_observe && skip_reason.empty() && m_rucio.Enabled() && !pathStr.empty()) {
         const std::string scheme = OpenVerifyRucioSchemeFromProt(OpenVerifyClientWireProt(client).c_str());
-        const std::string client_ip = (client && client->host) ? client->host : "";
+        const std::string client_ip = OpenVerifyClientAddress(client);
 
         fallback.trace = OpenVerifyFallback::TraceSelected(pathStr);
         fallback.started = std::chrono::steady_clock::now();
@@ -357,6 +357,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 }
 
                 if (accepted) {
+                    m_metrics.RecordRucioGeo(cand.geo);
                     if (fallback.trace) fallback.gateway = hostPort;
                     break;
                 }

@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "OpenVerifyGeo.hh"
 #include "OpenVerifyRouting.hh"
 #include "OpenVerifyRucioCurlPool.hh"
 #include "XrdSys/XrdSysError.hh"
@@ -32,6 +33,7 @@ class OpenVerifyRucioSelector;
 // XRD_OPENVERIFY_RUCIO_POOL_MIN        warm libcurl easy handles (default 1; raise via puppet)
 // XRD_OPENVERIFY_RUCIO_POOL_MAX        cap; pool grows/shrinks in [min,max] (default 500)
 // XRD_OPENVERIFY_RUCIO_POOL_SIZE       optional alias for POOL_MIN
+// XRD_OPENVERIFY_GEOIP_DB              country database for SELECT=geoip (see OpenVerifyGeo.hh)
 // X509_USER_PROXY                      proxy for /auth/x509_proxy
 //
 struct OpenVerifyRucioCandidate {
@@ -41,6 +43,7 @@ struct OpenVerifyRucioCandidate {
     std::string rse;
     std::string type;  // Rucio PFN type when present (DISK / TAPE)
     int priority{0};
+    OpenVerifyGeoLevel geo{OpenVerifyGeoLevel::NotRanked};  // set by the geoip selector
 };
 
 struct OpenVerifyRucioListResult {
@@ -61,6 +64,8 @@ class XrdSecEntity;
 // "xroots". sec.prot stays the auth protocol. When the dialect is unset,
 // prot is returned.
 std::string OpenVerifyClientWireProt(const XrdSecEntity* client);
+// Numeric client address. client->host is a name when the server resolves clients.
+std::string OpenVerifyClientAddress(const XrdSecEntity* client);
 std::string OpenVerifyRucioSchemeFromProt(const char* prot);
 // Map client/wire aliases to the Rucio protocol id: http/https → davs, xroot → root.
 // Rucio does not understand scheme "http"; CMS HTTP replicas are registered as davs.

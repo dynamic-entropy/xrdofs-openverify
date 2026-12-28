@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -13,6 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "OpenVerifyGeo.hh"
 #include "OpenVerifyRouting.hh"
 
 class OpenVerifyHostReliability;
@@ -189,6 +191,8 @@ class OpenVerifyMetrics {
     // Lookup was ok (PFNs returned) but none accepted; fall through to cmsd.
     // Distinct from soft-fail (empty/auth/timeout/error) and from cmsd retry_exhausted.
     void RecordRucioExhausted();
+    // Distance from the client to the accepted Rucio site (SELECT=geoip only).
+    void RecordRucioGeo(OpenVerifyGeoLevel level);
     // After rucio exhaust, cmsd openverify accepted (recovery). Subset of exhausted;
     // excludes soft-fail→cmsd and exhaust where cmsd also fails.
     void RecordRucioExhaustedRecovered();
@@ -353,6 +357,7 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_rucio_list_cache_entries{0};
     std::atomic<uint64_t> m_rucio_candidates{0};
     std::atomic<uint64_t> m_rucio_exhausted{0};
+    std::array<std::atomic<uint64_t>, 5> m_rucio_geo{};  // by OpenVerifyGeoLevel
     std::atomic<uint64_t> m_rucio_exhausted_recovered{0};
     std::atomic<uint64_t> m_rucio_cmsd_compare_overlap{0};
     std::atomic<uint64_t> m_rucio_cmsd_compare_catalog_disagree{0};

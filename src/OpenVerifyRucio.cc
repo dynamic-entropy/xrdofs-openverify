@@ -1,6 +1,8 @@
 #include "OpenVerifyRucio.hh"
 
+#include <arpa/inet.h>
 #include <curl/curl.h>
+#include <netinet/in.h>
 
 #include <cctype>
 #include <cstdlib>
@@ -153,6 +155,24 @@ std::string OpenVerifyClientWireProt(const XrdSecEntity* client) {
         if (wire && wire[0] != '\0') return wire;
     }
     return client->prot;
+}
+
+std::string OpenVerifyClientAddress(const XrdSecEntity* client) {
+    if (!client) return {};
+    const sockaddr* addr = client->addrInfo ? client->addrInfo->SockAddr() : nullptr;
+    char ip[INET6_ADDRSTRLEN] = "";
+    if (addr && addr->sa_family == AF_INET) {
+        inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(addr)->sin_addr, ip, sizeof(ip));
+    } else if (addr && addr->sa_family == AF_INET6) {
+        const in6_addr& v6 = reinterpret_cast<const sockaddr_in6*>(addr)->sin6_addr;
+        if (IN6_IS_ADDR_V4MAPPED(&v6)) {
+            inet_ntop(AF_INET, v6.s6_addr + 12, ip, sizeof(ip));
+        } else {
+            inet_ntop(AF_INET6, &v6, ip, sizeof(ip));
+        }
+    }
+    if (*ip) return ip;
+    return client->host ? client->host : "";
 }
 
 std::string OpenVerifyRucioSchemeFromProt(const char* prot) {
@@ -375,6 +395,8 @@ void OpenVerifyRucio::LogConfig() {
                " curl_pool=" + std::to_string(m_curl_pool->Size());
     }
     m_log.Emsg(" INFO", msg.c_str());
+    const std::string warning = m_selector ? m_selector->Warning() : "";
+    if (!warning.empty()) m_log.Emsg(" WARN", "openverify geoip:", warning.c_str());
 }
 
 void OpenVerifyRucio::ObserveCurl(const OpenVerifyRucioCurlPool::Handle& handle) {
@@ -497,9 +519,10 @@ OpenVerifyRucioListResult OpenVerifyRucio::DoListReplicas(const std::string& lfn
     // Always send Rucio protocol ids (davs|root), never wire aliases like http/https.
     const std::string rucio_scheme = OpenVerifyRucioNormalizeScheme(scheme);
 
+    const std::string rucio_sort = m_selector ? m_selector->RucioSort() : "geoip";
     nlohmann::json body = {{"dids", nlohmann::json::array({{{"scope", "cms"}, {"name", lfn}}})},
                            {"schemes", nlohmann::json::array({rucio_scheme})},
-                           {"sort", "geoip"},
+                           {"sort", rucio_sort},
                            {"domain", "wan"}};
 
     const std::string payload = body.dump();
@@ -523,7 +546,9 @@ OpenVerifyRucioListResult OpenVerifyRucio::DoListReplicas(const std::string& lfn
     headers = curl_slist_append(headers, "Content-Type: application/json");
     // Disable Expect: 100-continue (libcurl default can wait up to 1s on POST).
     headers = curl_slist_append(headers, "Expect:");
-    if (IsSafeForwardedClient(client_ip)) {
+    if (rucio_sort != "geoip") {
+        // Rucio does not need to know the client.
+    } else if (IsSafeForwardedClient(client_ip)) {
         const std::string xff = std::string("X-Forwarded-For: ") + client_ip;
         headers = curl_slist_append(headers, xff.c_str());
     } else if (!client_ip.empty()) {

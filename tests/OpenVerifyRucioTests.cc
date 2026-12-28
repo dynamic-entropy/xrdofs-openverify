@@ -1,7 +1,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "OpenVerifyRucio.hh"
 #include "OpenVerifyRucioSelector.hh"
@@ -200,6 +203,117 @@ void Test_RandomSelectorDeterministic() {
            "random: seed 42 reshuffles");
 }
 
+std::string Hosts(const std::vector<OpenVerifyRucioCandidate>& cands) {
+    std::string out;
+    for (const auto& c : cands) out += c.host + " ";
+    return out;
+}
+
+void Test_GeoPlaces() {
+    Expect(OpenVerifyGeoPlaceFromRse("T1_UK_RAL_Disk").country == "GB", "geo: CMS UK is ISO GB");
+    Expect(OpenVerifyGeoPlaceFromRse("T2_TR_METU").continent == "EU", "geo: country table decides the continent");
+    Expect(OpenVerifyGeoPlaceFromRse("T2_US_Nebraska").continent == "NA", "geo: US site");
+    for (const char* rse : {"", "T2_X", "TEST_US_SITE", "T2_USA_Site"})
+        Expect(OpenVerifyGeoPlaceFromRse(rse).country.empty(), std::string("geo: no country in ") + rse);
+
+    const OpenVerifyGeoPlace fr{"FR", "EU"}, de{"DE", "EU"}, us{"US", "NA"}, none, zz{"ZZ", ""}, qq{"QQ", ""};
+    Expect(OpenVerifyGeoCompare(fr, fr) == OpenVerifyGeoLevel::Country, "geo: same country");
+    Expect(OpenVerifyGeoCompare(fr, de) == OpenVerifyGeoLevel::Continent, "geo: same continent");
+    Expect(OpenVerifyGeoCompare(fr, us) == OpenVerifyGeoLevel::World, "geo: other continent");
+    Expect(OpenVerifyGeoCompare(fr, none) == OpenVerifyGeoLevel::World, "geo: site without a place");
+    Expect(OpenVerifyGeoCompare(none, none) == OpenVerifyGeoLevel::Unknown, "geo: client without a place");
+    Expect(OpenVerifyGeoCompare(zz, qq) == OpenVerifyGeoLevel::World, "geo: unknown continents do not match");
+}
+
+void Test_GeoIpSelector() {
+    const std::vector<OpenVerifyRucioCandidate> replicas = {
+        {.host = "fnal", .rse = "T1_US_FNAL_Disk"}, {.host = "desy", .rse = "T2_DE_DESY"},
+        {.host = "in2p3", .rse = "T1_FR_CCIN2P3_Disk"}, {.host = "odd", .rse = "OTHER"},
+        {.host = "kit", .rse = "T1_DE_KIT_Disk"},
+    };
+    const OpenVerifyRucioGeoIpSelector sel([](const std::string& ip) -> OpenVerifyGeoPlace {
+        if (ip == "192.0.2.1") return {"DE", "EU"};
+        if (ip == "192.0.2.2") return {"US", "NA"};
+        if (ip == "192.0.2.3") return {"PT", "EU"};
+        return {};
+    });
+    bool desy_first = false, kit_first = false;
+    for (int i = 0; i < 200; ++i) {
+        auto c = replicas;
+        sel.Order(c, {"192.0.2.1"});
+        const std::string order = Hosts(c);
+        desy_first |= order.rfind("desy kit in2p3 ", 0) == 0;
+        kit_first |= order.rfind("kit desy in2p3 ", 0) == 0;
+        Expect(c.size() == 5 && c[2].host == "in2p3", "geoip: country, then continent, then the rest: " + order);
+        Expect(c[0].geo == OpenVerifyGeoLevel::Country && c[2].geo == OpenVerifyGeoLevel::Continent &&
+                   c[4].geo == OpenVerifyGeoLevel::World,
+               "geoip: level is recorded");
+    }
+    Expect(desy_first && kit_first, "geoip: sites of one country share the clients");
+
+    auto c = replicas;
+    sel.Order(c, {"192.0.2.2"});
+    Expect(c[0].host == "fnal", "geoip: US client starts in the US");
+    c = replicas;
+    sel.Order(c, {"192.0.2.3"});
+    Expect(c[0].geo == OpenVerifyGeoLevel::Continent && c[2].geo == OpenVerifyGeoLevel::Continent &&
+               c[3].geo == OpenVerifyGeoLevel::World,
+           "geoip: no site in the country starts with the continent");
+    std::set<std::string> first;
+    for (int i = 0; i < 200; ++i) {
+        c = replicas;
+        sel.Order(c, {"198.51.100.1"});
+        Expect(c.size() == 5 && c[0].geo == OpenVerifyGeoLevel::Unknown, "geoip: unknown client is recorded");
+        first.insert(c[0].host);
+    }
+    Expect(first.size() == 5, "geoip: unknown clients are spread over all sites");
+    Expect(std::string(sel.RucioSort()) == "random", "geoip: does not ask Rucio for its geo order");
+    Expect(std::string(OpenVerifyRucioServerOrderSelector().RucioSort()) == "geoip", "rucio: asks for the geo order");
+}
+
+void Test_GeoIpWithoutDatabase() {
+    setenv("XRD_OPENVERIFY_GEOIP_DB", "/nonexistent.mmdb", 1);
+    const auto sel = OpenVerifyRucioMakeSelector("geoip");
+    Expect(sel->Warning().find("/nonexistent.mmdb") != std::string::npos, "geoip: missing database is reported");
+    std::vector<OpenVerifyRucioCandidate> c = {{.host = "a", .rse = "T2_US_A"}, {.host = "b", .rse = "T2_DE_B"}};
+    sel->Order(c, {"192.0.2.1"});
+    Expect(c.size() == 2 && c[0].geo == OpenVerifyGeoLevel::Unknown, "geoip: missing database keeps all sites");
+    unsetenv("XRD_OPENVERIFY_GEOIP_DB");
+}
+
+// Uses the installed database when there is one.
+void Test_GeoDatabase() {
+    const OpenVerifyGeoDb db(OpenVerifyGeoDb::PathFromEnv());
+    if (!db.Error().empty()) {
+        std::cout << "SKIP geo database: " << db.Error() << "\n";
+        return;
+    }
+    Expect(db.Lookup("131.225.1.1").country == "US", "geo database: Fermilab");
+    Expect(db.Lookup("131.169.1.1").country == "DE", "geo database: DESY");
+    Expect(db.Lookup("2001:638:700::1").continent == "EU", "geo database: DESY IPv6");
+    Expect(db.Lookup("188.184.1.1").continent == "EU", "geo database: CERN");
+    for (const char* ip : {"", "10.0.0.1", "wn1.example", "::1"})
+        Expect(db.Lookup(ip).country.empty(), std::string("geo database: no place for ") + ip);
+}
+
+void Test_ClientAddress() {
+    char name[] = "wn1.example";
+    XrdSecEntity client("gsi");
+    client.host = name;
+    Expect(OpenVerifyClientAddress(nullptr).empty(), "client address: no client");
+    Expect(OpenVerifyClientAddress(&client) == name, "client address: name without a connection");
+    for (const auto& [set, want] : {std::pair<const char*, const char*>{"192.0.2.7:1000", "192.0.2.7"},
+                                    {"[2001:db8::7]:1000", "2001:db8::7"},
+                                    {"[::ffff:192.0.2.7]:1000", "192.0.2.7"}}) {
+        XrdNetAddr addr;
+        Expect(addr.Set(set) == nullptr, std::string("client address: set ") + set);
+        client.addrInfo = &addr;
+        const std::string got = OpenVerifyClientAddress(&client);
+        Expect(got == want, std::string("client address: ") + set + " gives " + got);
+        client.addrInfo = nullptr;
+    }
+}
+
 void Test_MakeSelector() {
     Expect(std::string(OpenVerifyRucioMakeSelector("random")->Name()) == "random", "make random");
     Expect(std::string(OpenVerifyRucioMakeSelector("priority")->Name()) == "priority", "make priority");
@@ -384,6 +498,11 @@ int main() {
     Test_ServerOrderSelector();
     Test_RandomSelectorDeterministic();
     Test_MakeSelector();
+    Test_GeoPlaces();
+    Test_GeoIpSelector();
+    Test_GeoDatabase();
+    Test_GeoIpWithoutDatabase();
+    Test_ClientAddress();
 
     if (g_failures) {
         std::cerr << g_failures << " failure(s)\n";

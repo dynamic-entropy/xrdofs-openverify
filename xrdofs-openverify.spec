@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.15
+Version:        0.5.16
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -15,6 +15,9 @@ BuildRequires:  make
 BuildRequires:  xrootd-server-devel >= 6.0.0
 BuildRequires:  libcurl-devel
 BuildRequires:  nlohmann-json-devel
+BuildRequires:  libmaxminddb-devel
+# Only for the database test in %%check. Hosts get their database from geoipupdate.
+BuildRequires:  geolite2-country
 
 Requires:       xrootd-server%{?_isa} >= %{xrootd_min_evr}
 Requires:       libcurl%{?_isa}
@@ -57,6 +60,11 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.16-1
+- XRD_OPENVERIFY_RUCIO_SELECT=geoip tries sites in the client's country first, then its continent, then the rest.
+- Count the distance to the accepted Rucio site in rucio_geo_total.
+- Send Rucio the client IP instead of the host name, and nothing about the client with geoip.
+
 * Mon Dec 28 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.15-1
 - Give every counted verify failure full weight so that a site that always fails is quarantined.
 - Pass a queue-rejected redirect through at once instead of repeating the request on a full queue.

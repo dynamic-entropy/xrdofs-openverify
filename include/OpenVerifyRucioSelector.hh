@@ -2,8 +2,10 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "OpenVerifyGeo.hh"
 #include "OpenVerifyRucio.hh"
 
 // Pluggable try-order for Rucio PFN candidates.
@@ -15,7 +17,7 @@
 //   rucio    — keep the order Rucio returned for sort=geoip (default)
 //   random   — shuffle
 //   priority — Rucio PFN priority ascending
-//   geoip    — reserved for local geo ranking; currently same as rucio
+//   geoip    — client's country first, then its continent, then the rest
 
 struct OpenVerifyRucioSelectContext {
     std::string client_ip;
@@ -25,6 +27,11 @@ class OpenVerifyRucioSelector {
    public:
     virtual ~OpenVerifyRucioSelector() = default;
     virtual const char* Name() const = 0;
+    // Sort option for list_replicas. Rucio needs the client address only for "geoip",
+    // which is also its default when the option is missing.
+    virtual const char* RucioSort() const { return "geoip"; }
+    // Startup problem to log, or empty.
+    virtual std::string Warning() const { return {}; }
     // Reorder in-place. Must not drop or invent candidates.
     virtual void Order(std::vector<OpenVerifyRucioCandidate>& candidates,
                        const OpenVerifyRucioSelectContext& ctx) const = 0;
@@ -60,15 +67,26 @@ class OpenVerifyRucioPrioritySelector final : public OpenVerifyRucioSelector {
                const OpenVerifyRucioSelectContext& ctx) const override;
 };
 
-// Placeholder for local client geo-IP / distance ranking. Falls back to the Rucio order.
+// Client's country first, then its continent, then the rest. The order is random within
+// each group, so that one site does not get every client of a country. The site place comes
+// from the RSE name and the client place from OpenVerifyGeoDb. When the client place is
+// unknown, the whole order is random. Rucio only supplies the list of sites: its own
+// geoip order was the same for all clients.
 class OpenVerifyRucioGeoIpSelector final : public OpenVerifyRucioSelector {
    public:
+    explicit OpenVerifyRucioGeoIpSelector(OpenVerifyGeoLookup lookup, std::string warning = {})
+        : m_lookup(std::move(lookup)), m_warning(std::move(warning)) {}
+    static std::unique_ptr<OpenVerifyRucioGeoIpSelector> FromEnv();
+
     const char* Name() const override { return "geoip"; }
+    const char* RucioSort() const override { return "random"; }
+    std::string Warning() const override { return m_warning; }
     void Order(std::vector<OpenVerifyRucioCandidate>& candidates,
                const OpenVerifyRucioSelectContext& ctx) const override;
 
    private:
-    OpenVerifyRucioServerOrderSelector m_fallback;
+    OpenVerifyGeoLookup m_lookup;
+    std::string m_warning;
 };
 
 // Build selector from env name ("rucio"|"random"|"priority"|"geoip"). Unknown → rucio.

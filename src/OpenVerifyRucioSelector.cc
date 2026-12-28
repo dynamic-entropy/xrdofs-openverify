@@ -28,18 +28,26 @@ void OpenVerifyRucioRandomSelector::Order(std::vector<OpenVerifyRucioCandidate>&
 
 void OpenVerifyRucioPrioritySelector::Order(std::vector<OpenVerifyRucioCandidate>& candidates,
                                             const OpenVerifyRucioSelectContext& /*ctx*/) const {
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](const OpenVerifyRucioCandidate& a, const OpenVerifyRucioCandidate& b) {
-                         return a.priority < b.priority;
-                     });
+    std::stable_sort(
+        candidates.begin(), candidates.end(),
+        [](const OpenVerifyRucioCandidate& a, const OpenVerifyRucioCandidate& b) { return a.priority < b.priority; });
 }
 
 void OpenVerifyRucioGeoIpSelector::Order(std::vector<OpenVerifyRucioCandidate>& candidates,
                                          const OpenVerifyRucioSelectContext& ctx) const {
-    // TODO: rank by distance from ctx.client_ip (MaxMind / site geo map).
-    // Keep try-on-failure walk; only the order changes once geo ranking lands.
-    (void)ctx;
-    m_fallback.Order(candidates, ctx);
+    const OpenVerifyGeoPlace client = m_lookup(ctx.client_ip);
+    for (auto& c : candidates) c.geo = OpenVerifyGeoCompare(client, OpenVerifyGeoPlaceFromRse(c.rse));
+    OpenVerifyRucioRandomSelector().Order(candidates, ctx);
+    std::stable_sort(
+        candidates.begin(), candidates.end(),
+        [](const OpenVerifyRucioCandidate& a, const OpenVerifyRucioCandidate& b) { return a.geo < b.geo; });
+}
+
+std::unique_ptr<OpenVerifyRucioGeoIpSelector> OpenVerifyRucioGeoIpSelector::FromEnv() {
+    auto db = std::make_shared<const OpenVerifyGeoDb>(OpenVerifyGeoDb::PathFromEnv());
+    const std::string warning = db->Error().empty() ? "" : db->Error() + "; sites are tried in random order";
+    return std::make_unique<OpenVerifyRucioGeoIpSelector>([db](const std::string& ip) { return db->Lookup(ip); },
+                                                          warning);
 }
 
 std::string OpenVerifyRucioSelectorNameFromEnv() {
@@ -52,7 +60,7 @@ std::unique_ptr<OpenVerifyRucioSelector> OpenVerifyRucioMakeSelector(const std::
     const std::string n = ToLower(name);
     if (n == "random") return std::make_unique<OpenVerifyRucioRandomSelector>();
     if (n == "priority") return std::make_unique<OpenVerifyRucioPrioritySelector>();
-    if (n == "geoip") return std::make_unique<OpenVerifyRucioGeoIpSelector>();
+    if (n == "geoip") return OpenVerifyRucioGeoIpSelector::FromEnv();
     // Default / unknown → Rucio server order
     return std::make_unique<OpenVerifyRucioServerOrderSelector>();
 }

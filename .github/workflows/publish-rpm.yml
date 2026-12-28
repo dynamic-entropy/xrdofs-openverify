@@ -275,6 +275,8 @@ jobs:
             make \
             libcurl-devel \
             nlohmann-json-devel \
+            libmaxminddb-devel \
+            geolite2-country \
             rpm-build \
             rpmdevtools \
             "${XROOTD_NEVR}"

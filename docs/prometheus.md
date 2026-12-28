@@ -147,7 +147,7 @@ to cmsd. LFNs matching `XRD_OPENVERIFY_RUCIO_IGNORE_PREFIX` skip the REST call
 skip Rucio **and** the verify probe (cmsd locate, pass the redirect through).
 Tape PFNs are excluded from the candidate list (`type=TAPE` or RSE
 name ending in `_Tape`) before try-order. PFN try-order is selected by
-`XRD_OPENVERIFY_RUCIO_SELECT` (`rucio` default = Rucio `sort=geoip` order; `random`; `priority`; `geoip` reserved)
+`XRD_OPENVERIFY_RUCIO_SELECT` (`rucio` default = Rucio `sort=geoip` order; `random`; `priority`; `geoip` = client's country, continent, then the rest)
 — subsequent PFNs are tried only after the current verify fails. See the
 **Rucio-first locate** row on
 [`openverify-cms-ops.json`](grafana/openverify-cms-ops.json).
@@ -160,6 +160,7 @@ name ending in `_Tape`) before try-order. PFN try-order is selected by
 | `rucio_list_cache_total` | `result=hit\|miss` | LRU of `(lfn, scheme)` → PFN list (TTL `XRD_OPENVERIFY_RUCIO_CACHE_TTL`) |
 | `rucio_list_cache_entries` | (instance) | Current LRU occupancy |
 | `rucio_candidates_total` | (instance) | PFN candidates from successful lookups |
+| `rucio_geo_total` | `level=country\|continent\|world\|unknown` | Distance from the client to the accepted Rucio site. Only with `XRD_OPENVERIFY_RUCIO_SELECT=geoip`. `unknown` = the client IP is not in the database |
 | `rucio_exhausted_total` | (instance) | Lookup `ok` but no PFN accepted (verify/cache/quarantine/`tried=`); fall through to cmsd |
 | `rucio_exhausted_recovered_total` | (instance) | Subset of exhaust where **cmsd openverify then accepted** (Rucio failed, cmsd saved the open) |
 | `rucio_cmsd_compare_total` | `result=overlap\|catalog_disagree` | Split of recovered by hostname vs Rucio list (sum = recovered). `overlap` = probe/ordering problem; `catalog_disagree` = cmsd named a host Rucio did not list. Charted on the cmsd path row. |
