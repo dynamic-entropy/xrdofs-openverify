@@ -172,7 +172,7 @@ name ending in `_Tape`) before try-order. PFN try-order is selected by
 | `rucio_curl_pool_shrinks_total` | (instance) | Idle extras destroyed (15s TTL / shrink) |
 | `location_source_total` | `source=rucio\|cmsd\|xrootd\|skip`, `disposition=verified\|cache\|unverified\|passthrough` | Where the client was sent. `unverified` = queue, cleartext, or unparsed pass-through (not a checked accept). `passthrough` = transit or `SKIP_PREFIX` |
 | `locate_rtt_seconds` | `source=rucio` | Cache-miss `list_replicas` wall time (Acquire + optional auth + POST). Not cmsd select; stall wait is `cmsd_stalls_total` |
-| `static_fallback_total` | `fallback=transit` | Successful static ENOENT redirect accepted without verify (not an error) |
+| `static_fallback_total` | `fallback=transit` | Locate misses that XRootD redirects with its static `xrootd.redirect … ? <path>` rule (not an error, not verified). Always 0 before 0.5.15, when they counted as `cmsd_error` |
 
 ```promql
 # TCP keep-alive working? (want reused >> new under steady load)
@@ -276,8 +276,9 @@ clamp_min(sum(rate(xrootd_openverify_accepted_total[5m])), 1e-9)
 | `redirects_avoided_total` | `reason=quarantine\|negative_cache\|host_busy` | Target skipped via `tried=` before client follow |
 
 `queue_timeout` / `queue_full` do **not** add the site to `tried=` and do not
-touch EWMA / negative cache; the plugin requeues once, then passes through the
-current redirect. `host_busy` **does** add the host to `tried=` (this site is
+touch EWMA / negative cache; the plugin passes through the current redirect
+without a retry. One rejected redirect counts once in `queue_admissions_total`
+(twice before 0.5.15). `host_busy` **does** add the host to `tried=` (this site is
 saturating its probe cap) but still does not affect EWMA.
 
 FIFO wait defaults to **twice** `XRD_OPENVERIFY_VERIFY_TIMEOUT` (30s when the
@@ -358,7 +359,10 @@ Fail-safe series have only the optional instance label.
 
 Quarantine/recovery rates are env-tunable (`XRD_OPENVERIFY_EWMA_ALPHA_FAIL` /
 `XRD_OPENVERIFY_EWMA_ALPHA_SUCCESS`, thresholds, `XRD_OPENVERIFY_PROBE_COOLDOWN`);
-see `OpenVerifyHostReliability.hh`. If `XRD_OPENVERIFY_FAILSAFE_MAX_SITES` unique
+see `OpenVerifyHostReliability.hh`. Every counted failure has the same weight.
+With different alphas the score is not a failure rate: 0.02 / 0.25 and a 0.6
+threshold quarantine a site after 46 failures in a row, or at a steady failure
+rate of about 95%. If `XRD_OPENVERIFY_FAILSAFE_MAX_SITES` unique
 sites enter quarantine within `XRD_OPENVERIFY_FAILSAFE_WINDOW` seconds (defaults
 8 / 300s; `0` sites disables), OpenVerify trips a circuit breaker: currently
 quarantined sites are released, new quarantines are blocked, and `AvoidSite`

@@ -197,8 +197,8 @@ XrdCl::XRootDStatus OpenVerifySingleFlight::Run(const std::string& key, const st
                                                     [&in_flight] { return in_flight->done; });
     if (!finished) {
         // Not a queue reject: the leader is still inside the probe (or stuck).
-        // openverify_queue_timeout would pass the redirect through unverified
-        // and requeue onto this same flight. Skip the replica instead.
+        // openverify_queue_timeout would pass the redirect through unverified.
+        // Skip the replica instead.
         // The map entry stays until the leader finishes and publishes.
         return XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errOperationExpired, 0, "openverify_inflight_timeout"};
     }

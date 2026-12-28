@@ -10,7 +10,7 @@
 
 #include "OpenVerifyAudit.hh"
 #include "OpenVerifyCacheKey.hh"
-#include "OpenVerifyStaticFallback.hh"
+#include "OpenVerifyStaticRedirect.hh"
 #include "OpenVerifyTimeout.hh"
 #include "OpenVerifyTried.hh"
 #include "OpenVerifyUrl.hh"
@@ -51,17 +51,6 @@ bool IsQueueCapacityReject(const XrdCl::XRootDStatus& st) {
 
 bool IsCleartextBearerReject(const XrdCl::XRootDStatus& st) {
     return st.GetErrorMessage() == "openverify_cleartext_bearer";
-}
-
-// One extra FIFO wait on global queue_timeout / queue_full so a slow generation of
-// probes can free a slot. Does not requeue host_busy (that site is at its cap).
-XrdCl::XRootDStatus RunWithQueueRequeue(OpenVerifySingleFlight& sf, const std::string& key, const std::string& host,
-                                        int port, const std::function<XrdCl::XRootDStatus()>& fn) {
-    auto st = sf.Run(key, host, port, fn);
-    if (IsQueueCapacityReject(st)) {
-        st = sf.Run(key, host, port, fn);
-    }
-    return st;
 }
 
 void FinishVerifyHop(OpenVerifyMetrics::RedirectTimer& hop, const XrdCl::XRootDStatus& st) {
@@ -176,7 +165,7 @@ OpenVerifyFile::OpenVerifyFile(std::unique_ptr<XrdSfsFile> wrapF, XrdSysError& l
                                OpenVerifyMetrics& metrics, OpenVerifySingleFlight& single_flight,
                                OpenVerifyHostReliability& host_reliability, OpenVerifyRucio& rucio, bool observe,
                                bool direct_server, std::string ov_cert, std::string ov_key,
-                               std::vector<std::string> skip_prefixes)
+                               std::vector<std::string> skip_prefixes, const OpenVerifyStaticRedirect& static_redirect)
     : XrdSfsFile(*wrapF),  // share ErrInfo with the wrapped OFS file
       m_wrapped(std::move(wrapF)),
       m_log(log),
@@ -189,7 +178,8 @@ OpenVerifyFile::OpenVerifyFile(std::unique_ptr<XrdSfsFile> wrapF, XrdSysError& l
       m_direct_server(direct_server),
       m_ov_cert(std::move(ov_cert)),
       m_ov_key(std::move(ov_key)),
-      m_skip_prefixes(std::move(skip_prefixes)) {}
+      m_skip_prefixes(std::move(skip_prefixes)),
+      m_static_redirect(static_redirect) {}
 
 int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode_t createMode,
                          const XrdSecEntity* client, const char* opaque) {
@@ -308,7 +298,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                             break;
                         }
                         m_metrics.RecordCacheMiss();
-                        const auto verify_result = RunWithQueueRequeue(m_single_flight, key, hostStr, portVal, [&]() {
+                        const auto verify_result = m_single_flight.Run(key, hostStr, portVal, [&]() {
                             std::string final_host;
                             int final_port = -1;
                             std::string fail_stage;
@@ -327,7 +317,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                                     LogOpenVerifyFail(m_log, "rucio", hostPort, failure_reason, pathStr, fail_stage);
                                 }
                                 if (OpenVerifyFailureAffectsSiteHealth(failure_reason)) {
-                                    m_host_reliability.RecordVerifyFailure(hostStr, portVal, st.code);
+                                    m_host_reliability.RecordVerifyFailure(hostStr, portVal);
                                 }
                                 m_cache.PutNegative(key, JitteredNegativeTTL(15));
                             }
@@ -432,8 +422,13 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
             if (rc == SFS_ERROR) {
                 int ecode = 0;
                 m_wrapped->error.getErrText(ecode);
-                // A normal locate miss can still redirect to transit.
                 const bool miss = ecode == -ENOENT || ecode == ENOENT;
+                // XRootD turns this error into its static redirect after open() returns.
+                // It matches the path and tried= from the client, not our edited ones.
+                if (miss && m_static_redirect.Applies(fileName, opaque)) {
+                    accepted = true;
+                    accepted_from_xrootd = true;
+                }
                 if (!miss || debug) {
                     const std::string msg = "ecode=" + std::to_string(ecode) + " path=" + pathStr;
                     m_log.Emsg(miss ? " DEBUG" : " WARN", "openverify cmsd_error", msg.c_str());
@@ -459,16 +454,6 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
             accepted_from_skip = true;
             retry = false;
             m_metrics.RecordSkipPrefix(skip_reason);
-            break;
-        }
-
-        // Static xrootd.redirect ENOENT fallback (cms-xrd-transit) — not a site gateway.
-        // Pass through without verify, quarantine, or cache; label as source=xrootd.
-        if (IsStaticXrootdFallbackHost(hostStr)) {
-            hop.Passthrough();
-            accepted = true;
-            accepted_from_xrootd = true;
-            retry = false;
             break;
         }
 
@@ -515,7 +500,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                     break;
                 }
                 m_metrics.RecordCacheMiss();
-                const auto verify_result = RunWithQueueRequeue(m_single_flight, key, hostStr, portVal, [&]() {
+                const auto verify_result = m_single_flight.Run(key, hostStr, portVal, [&]() {
                     std::string final_host;
                     int final_port = -1;
                     std::string fail_stage;
@@ -533,7 +518,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                             LogOpenVerifyFail(m_log, "cmsd", hostPort, failure_reason, pathStr, fail_stage);
                         }
                         if (OpenVerifyFailureAffectsSiteHealth(failure_reason)) {
-                            m_host_reliability.RecordVerifyFailure(hostStr, portVal, st.code);
+                            m_host_reliability.RecordVerifyFailure(hostStr, portVal);
                         }
                         // A refused cleartext probe was not a result for this URL.
                         if (failure_reason != "openverify_cleartext_bearer") {

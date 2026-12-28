@@ -234,7 +234,7 @@
       "type": "stat",
       "id": 204,
       "title": "4. Transit / s",
-      "description": "Static xrootd.redirect to cms-xrd-transit (ENOENT fallback). Successful pass-through, not a verify error. Typical for files cmsd also cannot place.",
+      "description": "cmsd locate misses that XRootD sends to cms-xrd-transit (static ENOENT xrootd.redirect). Not verified, not a verify error. Always 0 before 0.5.15. Typical for files cmsd also cannot place.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2808,7 +2808,7 @@
           "type": "stat",
           "id": 12,
           "title": "Queue rejects / s",
-          "description": "Global FIFO: queue full or waited too long. These requeue once and do not add the site to tried=. Per-site inflight cap is host_busy (see Per-site inflight busy).",
+          "description": "Global FIFO: queue full or waited too long. These redirects go to the client unverified and do not add the site to tried=. Per-site inflight cap is host_busy (see Per-site inflight busy).",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3188,7 +3188,7 @@
           "type": "timeseries",
           "id": 22,
           "title": "Verify queue",
-          "description": "admitted = got a probe slot; queue_timeout / queue_full = global FIFO (requeued, not tried=); host_busy = this site already at 50% of MAX_INFLIGHT (skipped via tried=).",
+          "description": "admitted = got a probe slot; queue_timeout / queue_full = global FIFO (passed through unverified, not tried=); host_busy = this site already at 50% of MAX_INFLIGHT (skipped via tried=).",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

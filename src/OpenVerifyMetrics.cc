@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "OpenVerifyHostReliability.hh"
-#include "OpenVerifyStaticFallback.hh"
 
 namespace {
 
@@ -294,8 +293,8 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
          << "} " << m_accepted_xrootd.load(std::memory_order_relaxed) << "\n"
             "xrootd_openverify_accepted_total{source=\"skip\",disposition=\"passthrough\",attempt=\"1\""
          << lbl << "} " << m_accepted_skip.load(std::memory_order_relaxed) << "\n"
-            "# HELP xrootd_openverify_static_fallback_total Successful static xrootd.redirect "
-            "pass-throughs (no verify). Not an error — e.g. cms-xrd-transit ENOENT fallback.\n"
+            "# HELP xrootd_openverify_static_fallback_total cmsd locate misses that XRootD answers "
+            "with its static ENOENT xrootd.redirect (no verify), e.g. to cms-xrd-transit.\n"
             "# TYPE xrootd_openverify_static_fallback_total counter\n"
             "xrootd_openverify_static_fallback_total{fallback=\"transit\""
          << lbl << "} " << m_static_fallback_transit.load(std::memory_order_relaxed) << "\n"
@@ -688,9 +687,6 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                 "# HELP xrootd_openverify_site_verify_failures_total Per-site verify failures.\n"
                 "# TYPE xrootd_openverify_site_verify_failures_total counter\n";
         for (const auto& s : sites) {
-            // Static xrootd.redirect fallbacks are not site gateways — do not export
-            // health/failure gauges that would classify transit as an unhealthy site.
-            if (IsStaticXrootdFallbackHost(s.host)) continue;
             const std::string host_esc = EscapeLabelValue(s.host);
             const std::string port_lbl = PortLabelForMetrics(s.port);
             body << "xrootd_openverify_site_ewma_health{host=\"" << host_esc << "\",port=\"" << port_lbl << "\"" << lbl

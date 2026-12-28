@@ -48,13 +48,20 @@ class LocateFile final : public XrdSfsFile {
     int getCXinfo(char*, int&) override { return 0; }
 };
 
-int main(int argc, char**) {
+int main(int argc, char** argv) {
     unsetenv("XRD_OPENVERIFY_RUCIO");
     unsetenv("XRD_OPENVERIFY_METRICS_PATH");
     // A real open with no account must fall back locally, without an auth request.
-    const bool audit = argc > 1;
+    const std::string mode = argc > 1 ? argv[1] : "";
+    const bool audit = mode == "audit";
+    const bool transit = mode == "transit";
     char dir[] = "/tmp/openverify-open-XXXXXX";
     if (audit && !mkdtemp(dir)) return 1;
+    const auto prom = "/tmp/openverify-transit-" + std::to_string(getpid()) + ".prom";
+    if (transit) {
+        setenv("XRD_OPENVERIFY_METRICS_PATH", prom.c_str(), 1);
+        setenv("XRD_OPENVERIFY_METRICS_INSTANCE", "test", 1);
+    }
     const auto path = std::string(dir) + "/recovery.jsonl";
     if (audit) {
         setenv("XRD_OPENVERIFY_RUCIO", "1", 1);
@@ -72,8 +79,36 @@ int main(int argc, char**) {
     OpenVerifySingleFlight flight(metrics);
     OpenVerifyHostReliability sites;
     OpenVerifyRucio rucio(log);
+    OpenVerifyStaticRedirect redirects;
     OpenVerifyFile file(std::make_unique<LocateFile>(), log, cache, metrics, flight, sites, rucio, false, false, "", "",
-                        {});
+                        {}, redirects);
+    if (transit) {
+        char config[] = "/tmp/openverify-config-XXXXXX";
+        const int fd = mkstemp(config);
+        if (fd < 0) return 1;
+        close(fd);
+        std::ofstream(config) << "xrootd.redirect transit.example:1094 ? /missing\n";
+        setenv("XRDINSTANCE", "xrootd test@localhost", 1);  // the config parser needs it
+        redirects.Load(config, log);
+        std::filesystem::remove(config);
+        setenv("XRDCMSCLUSTERID", "global", 1);
+        // The error is returned unchanged. XRootD sends the redirect.
+        for (const char* opaque : {"", "tried=old.example", "tried=old.example,+global"})
+            if (file.open("/missing", SFS_O_RDONLY, 0, nullptr, opaque) != SFS_ERROR) return 1;
+        if (file.open("/broken", SFS_O_RDONLY, 0, nullptr) != SFS_ERROR) return 1;
+        metrics.FlushNow();
+        std::ifstream input(prom);
+        const std::string body{std::istreambuf_iterator<char>(input), {}};
+        std::filesystem::remove(prom);
+        return body.find("static_fallback_total{fallback=\"transit\",xrootd_instance=\"test\"} 2\n") !=
+                           std::string::npos &&
+                       body.find("open_outcome_total{outcome=\"transit\",xrootd_instance=\"test\"} 2\n") !=
+                           std::string::npos &&
+                       body.find("open_outcome_total{outcome=\"cmsd_error\",xrootd_instance=\"test\"} 2\n") !=
+                           std::string::npos
+                   ? 0
+                   : 1;
+    }
     if (audit) {
         const std::string lfn = "/store/data/test.root";
         cache.PutNegative(MakeOpenVerifyCacheKey(lfn, "negative.example", 1094), std::chrono::seconds(60));

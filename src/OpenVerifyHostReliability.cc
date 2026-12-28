@@ -8,26 +8,6 @@
 
 namespace {
 
-double FailureWeightForCode(uint16_t code) {
-    // We take the error classes defined in XrdCl/XrdClStatus.hh
-    // 100s socket/network, 200s protocol/session, 300s xrootd, 400s error response/local.
-    const uint16_t bucket = static_cast<uint16_t>(code / 100);
-    switch (bucket) {
-        case 1:
-            return 1.0;  // reachability/connectivity
-        case 2:
-            return 0.7;  // protocol/session/auth-ish
-        case 3:
-            return 0.6;  // xrootd-level
-        case 4:
-            return 0.6;  // server response/local
-        case 5:
-            return 0.6;  // negative response
-        default:
-            return 0.6;  // generic/unknown
-    }
-}
-
 // Returns base ± 20% so probe deadlines are spread across daemon instances.
 std::chrono::seconds JitteredCooldown(std::chrono::seconds base) {
     static thread_local std::mt19937 rng{std::random_device{}()};
@@ -266,7 +246,7 @@ void OpenVerifyHostReliability::RecordVerifySuccess(const std::string& host, int
     EmitFailSafeLog(failsafe_log, log);
 }
 
-void OpenVerifyHostReliability::RecordVerifyFailure(const std::string& host, int port, uint16_t xrdcl_code) {
+void OpenVerifyHostReliability::RecordVerifyFailure(const std::string& host, int port) {
     std::string failsafe_log;
     EventLog log;
     {
@@ -276,8 +256,9 @@ void OpenVerifyHostReliability::RecordVerifyFailure(const std::string& host, int
         stats.host = host;
         stats.port = port;
         stats.failures += 1;
-        const double penalty = std::clamp(FailureWeightForCode(xrdcl_code), 0.0, 1.0);
-        stats.ewma_health = m_ewma_alpha_fail * penalty + (1.0 - m_ewma_alpha_fail) * stats.ewma_health;
+        // Every counted failure pulls towards 1.0. A lower target would cap the score
+        // at or below the quarantine threshold for a site that never succeeds.
+        stats.ewma_health = m_ewma_alpha_fail + (1.0 - m_ewma_alpha_fail) * stats.ewma_health;
         if (!stats.healthy) {
             // Failed probe: push the deadline out again from now so the cooldown
             // restarts from the most recent failure, not from when the slot was claimed.

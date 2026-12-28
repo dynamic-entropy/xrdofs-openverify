@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.14
+Version:        0.5.15
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -57,6 +57,11 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Mon Dec 28 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.15-1
+- Give every counted verify failure full weight so that a site that always fails is quarantined.
+- Pass a queue-rejected redirect through at once instead of repeating the request on a full queue.
+- Count locate misses that XRootD redirects to transit as transit instead of cmsd_error.
+
 * Wed Dec 23 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.14-1
 - Report the latest retry code and trace bounded retry histories and incoming hosts.
 - Optionally trace every checked CMSD recovery after candidate exhaustion and measure coverage.

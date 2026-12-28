@@ -87,6 +87,7 @@ OpenVerifyFileSystem::OpenVerifyFileSystem(XrdSfsFileSystem* nativeFS, XrdSysLog
             std::string("openverify skip_prefix=") + joined + " (no rucio, no verify; cmsd redirect passthrough)";
         m_log.Emsg(" INFO", msg.c_str());
     }
+    m_static_redirect.Load(m_config, m_log);
     m_rucio.LogConfig();
     m_rucio.SetMetrics(&m_metrics);
     const std::string health_cfg = m_host_reliability.ConfigSummary();
@@ -104,7 +105,7 @@ XrdSfsDirectory* OpenVerifyFileSystem::newDir(XrdOucErrInfo& einfo) { return m_n
 XrdSfsFile* OpenVerifyFileSystem::Wrap(std::unique_ptr<XrdSfsFile> f) {
     if (!f) return nullptr;
     return new OpenVerifyFile(std::move(f), m_log, m_cache, m_metrics, m_single_flight, m_host_reliability, m_rucio,
-                              m_observe, m_direct_server, m_ov_cert, m_ov_key, m_skip_prefixes);
+                              m_observe, m_direct_server, m_ov_cert, m_ov_key, m_skip_prefixes, m_static_redirect);
 }
 
 XrdSfsFile* OpenVerifyFileSystem::newFile(char* user, int monid) {

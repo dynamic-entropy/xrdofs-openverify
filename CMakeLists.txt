@@ -16,6 +16,7 @@ add_library(XrdOfsOpenVerify SHARED
     src/XrdOfsOpenVerifyFile.cc
     src/XrdOfsOpenVerifyFileSystem.cc
     src/OpenVerifyCache.cpp
+    src/OpenVerifyStaticRedirect.cc
     src/OpenVerifyUrl.cc
     src/OpenVerifyHostReliability.cc
     src/OpenVerifyMetrics.cc
@@ -61,6 +62,7 @@ set_tests_properties(openverify_log_default PROPERTIES
     PASS_REGULAR_EXPRESSION "WARN: openverify cmsd_error .*path=/broken"
     FAIL_REGULAR_EXPRESSION "/missing|/stall|DEBUG:|INFO:")
 add_test(NAME openverify_audit_open COMMAND openverify_log_tests audit)
+add_test(NAME openverify_transit_open COMMAND openverify_log_tests transit)
 add_test(NAME openverify_log_debug COMMAND openverify_log_tests)
 set_tests_properties(openverify_log_debug PROPERTIES
     ENVIRONMENT "XRDDEBUG=1"
@@ -172,15 +174,21 @@ target_include_directories(openverify_url_tests
 
 add_test(NAME openverify_url_tests COMMAND openverify_url_tests)
 
-add_executable(openverify_static_fallback_tests
-    tests/OpenVerifyStaticFallbackTests.cc
+add_executable(openverify_static_redirect_tests
+    tests/OpenVerifyStaticRedirectTests.cc
+    src/OpenVerifyStaticRedirect.cc
 )
 
-target_include_directories(openverify_static_fallback_tests
+target_include_directories(openverify_static_redirect_tests
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-add_test(NAME openverify_static_fallback_tests COMMAND openverify_static_fallback_tests)
+target_link_libraries(openverify_static_redirect_tests
+    PRIVATE
+        XRootD::XrdUtils
+)
+
+add_test(NAME openverify_static_redirect_tests COMMAND openverify_static_redirect_tests)
 
 add_executable(openverify_tried_tests
     tests/OpenVerifyTriedTests.cc

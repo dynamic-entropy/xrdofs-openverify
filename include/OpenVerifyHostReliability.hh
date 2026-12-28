@@ -12,7 +12,7 @@
 // not move a site's EWMA: the server answered, or the probe URL was ours.
 inline bool OpenVerifyFailureAffectsSiteHealth(const std::string& reason) {
     return reason != "openverify_empty_file" && reason != "openverify_invalid_key" &&
-           reason != "openverify_cleartext_bearer";
+           reason != "openverify_cleartext_bearer" && reason != "openverify_token_file_error";
 }
 
 // Per-(host,port) verify outcomes only (post-redirect): attempts, successes, failures.
@@ -74,7 +74,7 @@ class OpenVerifyHostReliability {
     bool AvoidSite(const std::string& host, int port);
 
     void RecordVerifySuccess(const std::string& host, int port);
-    void RecordVerifyFailure(const std::string& host, int port, uint16_t xrdcl_code);
+    void RecordVerifyFailure(const std::string& host, int port);
 
     // Thread-safe copy of current per-site scores for metrics export.
     std::vector<SiteSnapshot> Snapshot() const;

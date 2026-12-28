@@ -74,7 +74,8 @@ OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio
 // (same idea as transit). Use for SAM AAA `/store/test/xrootd` — ignore-prefix alone still
 // verify-opens regional hops from the global host. See README.
 //
-// Static xrootd.redirect fallbacks (cms-xrd-transit.cern.ch) are accepted without
+// Locate misses that XRootD redirects with a static ENOENT xrootd.redirect
+// (cms-xrd-transit.cern.ch, see OpenVerifyStaticRedirect.hh) are accepted without
 // verify and counted as location_source=xrootd,disposition=passthrough / static_fallback=transit.
 // Queue, cleartext, and unparsed pass-through use disposition=unverified and are not accepted_total.
 //
@@ -101,7 +102,7 @@ class OpenVerifyMetrics {
         QueueTimeout,  // FIFO wait hit QUEUE_TIMEOUT; open_verify never ran
         QueueFull,     // wait queue full; open_verify never ran
         HostBusy,      // host already at 50% of MAX_INFLIGHT; skipped via tried=
-        Passthrough,   // static xrootd.redirect fallback or SKIP_PREFIX; no verify
+        Passthrough,   // SKIP_PREFIX or unparsed redirect; no verify
         Count
     };
 
@@ -166,7 +167,7 @@ class OpenVerifyMetrics {
     // xrootd / skip: disposition passthrough, attempt always 1.
     // Observe: only replica/attempt 1.
     void RecordOpenAccepted(int attempt, const std::string& source, const std::string& disposition);
-    // Static xrootd.redirect fallback accepted without verify (fallback=transit, …).
+    // Locate miss that XRootD redirects without verify (fallback=transit).
     void RecordStaticFallback(const std::string& fallback);
     // LFN matched XRD_OPENVERIFY_SKIP_PREFIX: cmsd locate, no Rucio, no verify.
     // reason is the matched prefix (e.g. /store/test/xrootd).

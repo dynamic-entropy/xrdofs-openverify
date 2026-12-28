@@ -11,6 +11,7 @@
 #include "OpenVerifyMetrics.hh"
 #include "OpenVerifyRucio.hh"
 #include "OpenVerifySingleFlight.hh"
+#include "OpenVerifyStaticRedirect.hh"
 #include "XrdCl/XrdClXRootDResponses.hh"
 #include "XrdOuc/XrdOucErrInfo.hh"
 #include "XrdSec/XrdSecEntity.hh"
@@ -96,6 +97,8 @@ class OpenVerifyFileSystem : public XrdSfsFileSystem {
     const bool m_direct_server;
     // XRD_OPENVERIFY_SKIP_PREFIX: no Rucio, no verify; cmsd redirect is passed through.
     std::vector<std::string> m_skip_prefixes;
+    // xrootd.redirect ... ? <path> rules, applied by XRootD after an ENOENT from open().
+    OpenVerifyStaticRedirect m_static_redirect;
 
     std::string m_ov_cert;
     std::string m_ov_key;
@@ -155,8 +158,8 @@ class OpenVerifyFile : public XrdSfsFile {
     OpenVerifyFile(std::unique_ptr<XrdSfsFile> wrapF, XrdSysError& log, OpenVerifyCache& cache,
                    OpenVerifyMetrics& metrics, OpenVerifySingleFlight& single_flight,
                    OpenVerifyHostReliability& host_reliability, OpenVerifyRucio& rucio, bool observe,
-                   bool direct_server, std::string ov_cert, std::string ov_key,
-                   std::vector<std::string> skip_prefixes);
+                   bool direct_server, std::string ov_cert, std::string ov_key, std::vector<std::string> skip_prefixes,
+                   const OpenVerifyStaticRedirect& static_redirect);
 
     std::unique_ptr<XrdSfsFile> m_wrapped;
     XrdSysError& m_log;
@@ -170,6 +173,7 @@ class OpenVerifyFile : public XrdSfsFile {
     const std::string m_ov_cert;
     const std::string m_ov_key;
     const std::vector<std::string> m_skip_prefixes;
+    const OpenVerifyStaticRedirect& m_static_redirect;
 
    private:
     // On success, optionally fills final_host/final_port with the data server XrdCl reached.

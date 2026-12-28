@@ -147,7 +147,7 @@ void Test_QuarantineAndRecover() {
     EnvGuard f("XRD_OPENVERIFY_PROBE_COOLDOWN", "3600");
     OpenVerifyHostReliability hr;
 
-    hr.RecordVerifyFailure("ex.example", 1094, 100);  // connectivity penalty 1.0 → ewma=1.0
+    hr.RecordVerifyFailure("ex.example", 1094);  // alpha_fail=1 → ewma=1.0
     auto snap = FindSite(hr, "ex.example");
     ExpectNear(snap.ewma_health, 1.0, 1e-12, "Quarantine: ewma after one fail");
     Expect(!snap.healthy, "Quarantine: site should be unhealthy");
@@ -167,13 +167,13 @@ void Test_MinAttemptsHoldsQuarantine() {
     EnvGuard c("XRD_OPENVERIFY_QUARANTINE_THRESHOLD", "0.5");
     OpenVerifyHostReliability hr;
 
-    hr.RecordVerifyFailure("slow.example", 1094, 100);
-    hr.RecordVerifyFailure("slow.example", 1094, 100);
+    hr.RecordVerifyFailure("slow.example", 1094);
+    hr.RecordVerifyFailure("slow.example", 1094);
     auto snap = FindSite(hr, "slow.example");
     Expect(snap.healthy, "MinAttempts: still healthy before 3 attempts");
     ExpectNear(snap.ewma_health, 1.0, 1e-12, "MinAttempts: ewma already high");
 
-    hr.RecordVerifyFailure("slow.example", 1094, 100);
+    hr.RecordVerifyFailure("slow.example", 1094);
     snap = FindSite(hr, "slow.example");
     Expect(!snap.healthy, "MinAttempts: quarantined once min_attempts is met");
 }
@@ -182,12 +182,12 @@ void Test_FailSafeTripsAndReleases() {
     auto now = std::chrono::steady_clock::now();
     OpenVerifyHostReliability hr(FastFailCfg(2, std::chrono::seconds(60)), [&now] { return now; });
 
-    hr.RecordVerifyFailure("a.example", 1094, 100);
+    hr.RecordVerifyFailure("a.example", 1094);
     Expect(!FindSite(hr, "a.example").healthy, "FailSafe: first site quarantined");
     Expect(hr.AvoidSite("a.example", 1094), "FailSafe: first site avoided");
     Expect(!hr.GetFailSafeSnapshot().active, "FailSafe: not tripped after 1 site");
 
-    hr.RecordVerifyFailure("b.example", 1094, 100);
+    hr.RecordVerifyFailure("b.example", 1094);
     const auto fs = hr.GetFailSafeSnapshot();
     Expect(fs.active, "FailSafe: tripped after 2 sites in window");
     Expect(fs.trips == 1, "FailSafe: one trip");
@@ -196,7 +196,7 @@ void Test_FailSafeTripsAndReleases() {
     Expect(!hr.AvoidSite("a.example", 1094), "FailSafe: no longer avoids a");
     Expect(!hr.AvoidSite("b.example", 1094), "FailSafe: no longer avoids b");
 
-    hr.RecordVerifyFailure("c.example", 1094, 100);
+    hr.RecordVerifyFailure("c.example", 1094);
     Expect(FindSite(hr, "c.example").healthy, "FailSafe: third site not quarantined while active");
     Expect(!hr.AvoidSite("c.example", 1094), "FailSafe: does not avoid new site while active");
 }
@@ -205,9 +205,9 @@ void Test_FailSafeSameSiteDoesNotTrip() {
     auto now = std::chrono::steady_clock::now();
     OpenVerifyHostReliability hr(FastFailCfg(2, std::chrono::seconds(60)), [&now] { return now; });
 
-    hr.RecordVerifyFailure("a.example", 1094, 100);
+    hr.RecordVerifyFailure("a.example", 1094);
     hr.RecordVerifySuccess("a.example", 1094);  // recover
-    hr.RecordVerifyFailure("a.example", 1094, 100);
+    hr.RecordVerifyFailure("a.example", 1094);
     Expect(!FindSite(hr, "a.example").healthy, "FailSafeSameSite: re-quarantined");
     Expect(!hr.GetFailSafeSnapshot().active, "FailSafeSameSite: unique-site count is 1");
     Expect(hr.GetFailSafeSnapshot().recent_sites == 1, "FailSafeSameSite: one unique entry");
@@ -217,8 +217,8 @@ void Test_FailSafeClearsAfterHold() {
     auto now = std::chrono::steady_clock::now();
     OpenVerifyHostReliability hr(FastFailCfg(2, std::chrono::seconds(60)), [&now] { return now; });
 
-    hr.RecordVerifyFailure("a.example", 1094, 100);
-    hr.RecordVerifyFailure("b.example", 1094, 100);
+    hr.RecordVerifyFailure("a.example", 1094);
+    hr.RecordVerifyFailure("b.example", 1094);
     Expect(hr.GetFailSafeSnapshot().active, "FailSafeHold: tripped");
 
     now += std::chrono::seconds(59);
@@ -230,7 +230,7 @@ void Test_FailSafeClearsAfterHold() {
     Expect(!hr.GetFailSafeSnapshot().active, "FailSafeHold: cleared after hold");
     Expect(hr.GetFailSafeSnapshot().recent_sites == 0, "FailSafeHold: window reset on clear");
 
-    hr.RecordVerifyFailure("c.example", 1094, 100);
+    hr.RecordVerifyFailure("c.example", 1094);
     Expect(!FindSite(hr, "c.example").healthy, "FailSafeHold: can quarantine again after clear");
     Expect(hr.AvoidSite("c.example", 1094), "FailSafeHold: avoids newly quarantined site");
     Expect(!hr.GetFailSafeSnapshot().active, "FailSafeHold: single site does not re-trip");
@@ -240,15 +240,36 @@ void Test_FailSafeDisabled() {
     auto now = std::chrono::steady_clock::now();
     OpenVerifyHostReliability hr(FastFailCfg(0, std::chrono::seconds(60)), [&now] { return now; });
 
-    hr.RecordVerifyFailure("a.example", 1094, 100);
-    hr.RecordVerifyFailure("b.example", 1094, 100);
-    hr.RecordVerifyFailure("c.example", 1094, 100);
+    hr.RecordVerifyFailure("a.example", 1094);
+    hr.RecordVerifyFailure("b.example", 1094);
+    hr.RecordVerifyFailure("c.example", 1094);
     Expect(!FindSite(hr, "a.example").healthy, "FailSafeOff: a quarantined");
     Expect(!FindSite(hr, "b.example").healthy, "FailSafeOff: b quarantined");
     Expect(!FindSite(hr, "c.example").healthy, "FailSafeOff: c quarantined");
     Expect(hr.AvoidSite("a.example", 1094), "FailSafeOff: still avoids");
     Expect(!hr.GetFailSafeSnapshot().active, "FailSafeOff: never trips when max_sites=0");
     Expect(hr.GetFailSafeSnapshot().trips == 0, "FailSafeOff: no trips");
+}
+
+void Test_AlwaysFailingSiteIsQuarantined() {
+    // Slowest configured rise: a site that never succeeds must still cross the threshold.
+    OpenVerifyHostReliability::Config cfg;
+    cfg.ewma_alpha_fail = 0.02;
+    cfg.ewma_alpha_success = 0.25;
+    OpenVerifyHostReliability hr(cfg);
+    int failures = 0;
+    while (failures < 1000 && !hr.AvoidSite("dead.example", 1094)) {
+        hr.RecordVerifyFailure("dead.example", 1094);
+        ++failures;
+    }
+    Expect(failures == 46, "AlwaysFailing: quarantined after 46 failures, got " + std::to_string(failures));
+}
+
+void Test_LocalFailuresDoNotAffectSiteHealth() {
+    Expect(!OpenVerifyFailureAffectsSiteHealth("openverify_token_file_error"), "SiteHealth: local token file error");
+    Expect(!OpenVerifyFailureAffectsSiteHealth("openverify_cleartext_bearer"), "SiteHealth: refused cleartext probe");
+    Expect(OpenVerifyFailureAffectsSiteHealth("error_response"), "SiteHealth: server error");
+    Expect(OpenVerifyFailureAffectsSiteHealth("operation_expired"), "SiteHealth: timeout");
 }
 
 }  // namespace
@@ -263,6 +284,8 @@ int main() {
     Test_FailSafeSameSiteDoesNotTrip();
     Test_FailSafeClearsAfterHold();
     Test_FailSafeDisabled();
+    Test_AlwaysFailingSiteIsQuarantined();
+    Test_LocalFailuresDoNotAffectSiteHealth();
 
     if (g_failures) {
         std::cerr << g_failures << " test(s) failed.\n";
