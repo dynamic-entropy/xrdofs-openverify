@@ -235,7 +235,9 @@ void OpenVerifyFallback::Finish(OpenVerifyMetrics& metrics, XrdSysError& log, co
     const bool exhausted_recovery = exhausted && recovered;
     const bool write_trace = trace || (exhausted_recovery && TraceExhausted());
     const auto codes = (write_trace || (exhausted && tried)) ? RetryCodes(opaque) : std::string_view{};
-    if (exhausted) metrics.RecordExhaustion(candidates, tried, recovered, LatestCode(codes));
+    // A stalled client opens the file again every few seconds. Count the open that ends the wait.
+    const bool stalled = std::strcmp(terminal.outcome, "stall") == 0;
+    if (exhausted && !stalled) metrics.RecordExhaustion(candidates, tried, recovered, LatestCode(codes));
     if (!enabled || (!write_trace && !recovered) || (status == Result::Skipped && !include_skipped)) return;
 
     // Both records describe the same decision. Exclude serialization, lock waits and both appends.

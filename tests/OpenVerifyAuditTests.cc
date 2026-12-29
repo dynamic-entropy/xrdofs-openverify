@@ -229,10 +229,14 @@ int main(int argc, char** argv) {
         sample(R"(cmsd_recovered_total{reason="timeout",protocol="davs",disposition="cache")", enabled ? 81 : 0);
         sample(R"(cmsd_fallback_total{reason="empty",protocol="root",outcome="stall")", 1);
         sample(R"(cmsd_fallback_total{reason="empty",protocol="root",outcome="transit")", 1);
-        sample(R"(exhaustion_total{source="incoming_only",recovered="no")", 1);
+        sample(R"(exhaustion_total{source="incoming_only",recovered="no")", 0);  // it ended in a stall
+        const auto total = "xrootd_openverify_rucio_exhausted_total{xrootd_instance=\"canary\"} " +
+                           std::to_string(exhaustive ? 4 : 2) + "\n";
+        Check(body.find(total) != std::string::npos, "stalls are not exhaustions");
+        sample(R"(cmsd_fallback_total{reason="exhausted",protocol="root",outcome="stall")", 1);
         sample(R"(exhaustion_total{source="mixed",recovered="no")", 1);
         sample(R"(exhaustion_total{source="openverify_only",recovered="yes")", 1);
-        sample(R"(incoming_retry_total{code="ioerr")", 2);
+        sample(R"(incoming_retry_total{code="ioerr")", 1);
         sample(R"(incoming_retry_total{code="enoent")", exhaustive ? 1 : 0);
         sample(R"(incoming_retry_total{code="absent")", exhaustive ? 1 : 0);
         sample(R"(exhausted_trace_records_total{result="failed")", exhaustive ? 1 : 0);

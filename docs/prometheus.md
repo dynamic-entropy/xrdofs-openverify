@@ -73,7 +73,7 @@ once a host has a verify outcome recorded).
 - `xrootd_openverify_rucio_list_cache_total` (`result` = `hit` \| `miss` — `(lfn, scheme)` LRU; not recorded for disabled/skipped)
 - `xrootd_openverify_rucio_list_cache_entries` (gauge: current LRU occupancy)
 - `xrootd_openverify_rucio_candidates_total`
-- `xrootd_openverify_rucio_exhausted_total` (lookup `ok` but no PFN accepted → cmsd fallthrough)
+- `xrootd_openverify_rucio_exhausted_total` (lookup `ok` but no PFN accepted → cmsd fallthrough, without stalls)
 - `xrootd_openverify_rucio_curl_tcp_total` (`result` = `reused` \| `new` — `CURLINFO_NUM_CONNECTS`)
 - `xrootd_openverify_rucio_curl_handle_total` (`result` = `reused` \| `new` — idle pool vs new easy)
 - `xrootd_openverify_rucio_curl_pool_handles` / `_idle` / `_inflight` (gauges)
@@ -161,7 +161,7 @@ name ending in `_Tape`) before try-order. PFN try-order is selected by
 | `rucio_list_cache_entries` | (instance) | Current LRU occupancy |
 | `rucio_candidates_total` | (instance) | PFN candidates from successful lookups |
 | `rucio_geo_total` | `level=country\|continent\|world\|unknown` | Distance from the client to the accepted Rucio site. Only with `XRD_OPENVERIFY_RUCIO_SELECT=geoip`. `unknown` = the client IP is not in the database |
-| `rucio_exhausted_total` | (instance) | Lookup `ok` but no PFN accepted (verify/cache/quarantine/`tried=`); fall through to cmsd |
+| `rucio_exhausted_total` | (instance) | Lookup `ok` but no PFN accepted (verify/cache/quarantine/`tried=`); fall through to cmsd. From 0.5.17 opens that end in a cmsd stall do not count, because the client opens the file again every few seconds and each repeat counted. `cmsd_fallback_total{reason="exhausted",outcome="stall"}` has them. The recovery ratio is higher than before for the same reason |
 | `rucio_exhausted_recovered_total` | (instance) | Subset of exhaust where **cmsd openverify then accepted** (Rucio failed, cmsd saved the open) |
 | `rucio_cmsd_compare_total` | `result=overlap\|same_domain\|catalog_disagree\|unknown` | Data server behind the cmsd accept vs the Rucio hosts (sum = recovered). `overlap` = Rucio listed that server; `same_domain` = Rucio listed another host of its domain, usually the gateway of the same site, but sites can share a domain (`in2p3.fr`); `catalog_disagree` = no listed host in that domain; `unknown` = no name to compare, for example an IP address. Before 0.5.17 this compared the regional redirector that cmsd names, so nearly every sample was `catalog_disagree`. |
 | `requests_total` | `request=stat\|locate\|dirlist\|checksum\|statfs\|xattr\|prepare\|plugin\|modify\|open_write`, `result=redirect\|stall\|ok\|enoent\|error`, `namespace` | Requests other than read opens. The plugin forwards them to XRootD. On a redirector cmsd answers them, except `dirlist`, which XRootD reads from the local disk unless `ofs.dirlist remote` is set. `modify` = chmod, mkdir, mv, rm, rmdir, truncate. `xattr` and `plugin` mostly report namespace `other`. `enoent` may become a static redirect (transit). A client that is told to wait asks again, so count `stall` separately. Series appear after the first request (0.5.17+) |
@@ -416,8 +416,8 @@ provides per-file evidence for sampled LFNs and optionally all exhausted recover
 
 | Counter | Labels | Counts |
 |---|---|---|
-| `exhaustion_total` | `source`, `recovered` | One per exhausted open. `incoming_only` means every candidate matched the incoming tried list. `openverify_only` means all were excluded locally. `mixed` involves both. `recovered="yes"` selects verified and cached CMSD recoveries. |
-| `incoming_retry_total` | `code` | One per exhausted open with at least one incoming match. From 0.5.14 the last comma-separated `triedrc` value is used. Earlier versions grouped combined codes under `other`. Labels are bounded to `enoent`, `ioerr`, `fserr`, `srverr`, `resel`, `absent` or `other`. A code applies to the request and cannot be attributed to every listed host. |
+| `exhaustion_total` | `source`, `recovered` | One per exhausted open, without stalls from 0.5.17. The sum equals `rucio_exhausted_total`. `incoming_only` means every candidate matched the incoming tried list. `openverify_only` means all were excluded locally. `mixed` involves both. `recovered="yes"` selects verified and cached CMSD recoveries. |
+| `incoming_retry_total` | `code` | One per exhausted open with at least one incoming match, without stalls from 0.5.17. From 0.5.14 the last comma-separated `triedrc` value is used. Earlier versions grouped combined codes under `other`. Labels are bounded to `enoent`, `ioerr`, `fserr`, `srverr`, `resel`, `absent` or `other`. A code applies to the request and cannot be attributed to every listed host. |
 | `trace_records_total` | `result` | Client trace append attempts, `written` or `failed`. An open selected by both trace rules counts once. |
 | `exhausted_trace_records_total` | `result` | Subset of trace writes for checked recoveries after candidate exhaustion (0.5.14+). Divide successful writes by `exhaustion_total{recovered="yes"}` over the same time range to measure coverage. |
 

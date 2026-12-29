@@ -206,9 +206,6 @@ class OpenVerifyMetrics {
     void SetRucioListCacheEntries(std::size_t n);
     // Number of PFN candidates returned by a successful Rucio lookup.
     void RecordRucioCandidates(size_t count);
-    // Lookup was ok (PFNs returned) but none accepted; fall through to cmsd.
-    // Distinct from soft-fail (empty/auth/timeout/error) and from cmsd retry_exhausted.
-    void RecordRucioExhausted();
     // Distance from the client to the accepted Rucio site (SELECT=geoip only).
     void RecordRucioGeo(OpenVerifyGeoLevel level);
     // After rucio exhaust, cmsd openverify accepted (recovery). Subset of exhausted;
@@ -218,6 +215,8 @@ class OpenVerifyMetrics {
                        const OpenVerifyRucioEvidence& evidence, const std::string& lfn);
     void RecordAuditWrite(bool success);
     void RecordTraceWrite(bool success, bool exhausted_recovery);
+    // Lookup was ok (PFNs returned) but none accepted, and the open did not end in a cmsd stall.
+    // Distinct from soft-fail (empty/auth/timeout/error) and from cmsd retry_exhausted.
     void RecordExhaustion(size_t candidates, size_t incoming, bool recovered, const char* retry_code);
     // After rucio exhaust, cmsd accepted: is that server at a site Rucio listed?
     // result: see OpenVerifyCompareServer (sum equals recovered).

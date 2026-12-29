@@ -1274,7 +1274,7 @@
       "type": "stat",
       "id": 32,
       "title": "Rucio replicas exhausted / s",
-      "description": "lookup=ok but no PFN accepted. Next hop is cmsd (then maybe recovered — see cmsd path).",
+      "description": "lookup=ok but no PFN accepted. Next hop is cmsd (then maybe recovered — see cmsd path). From 0.5.17 opens that end in a cmsd stall do not count, because each repeat by a waiting client counted.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

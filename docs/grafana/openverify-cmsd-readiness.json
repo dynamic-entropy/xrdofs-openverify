@@ -1878,7 +1878,7 @@
         "w": 12,
         "h": 9
       },
-      "description": "One code per exhausted open with incoming matches, including stalls. From 0.5.14 the last comma-separated code is used. Earlier versions counted combined codes as other. A code applies to the request and cannot establish a failed read at a particular host.",
+      "description": "One code per exhausted open with incoming matches. Excludes stalls from 0.5.17. From 0.5.14 the last comma-separated code is used. Earlier versions counted combined codes as other. A code applies to the request and cannot establish a failed read at a particular host.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1941,7 +1941,7 @@
         "w": 12,
         "h": 9
       },
-      "description": "Includes stalls, errors and unverified redirects. Each open counts once. Mixed means both the incoming list and OpenVerify excluded candidates.",
+      "description": "Includes errors and unverified redirects. Excludes stalls from 0.5.17. Each open counts once. Mixed means both the incoming list and OpenVerify excluded candidates.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

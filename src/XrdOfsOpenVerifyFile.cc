@@ -359,10 +359,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 }
             }
             // PFNs were returned but none accepted (verify fail / cache-neg / quarantine / tried=).
-            if (!accepted) {
-                m_metrics.RecordRucioExhausted();
-                if (debug) m_log.Emsg(" DEBUG", "openverify rucio_exhausted", pathStr.c_str());
-            }
+            if (!accepted && debug) m_log.Emsg(" DEBUG", "openverify rucio_exhausted", pathStr.c_str());
         }
     }
 

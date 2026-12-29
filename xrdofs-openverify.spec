@@ -64,6 +64,7 @@ fi
 - Count requests other than read opens in requests_total, by type, result and namespace.
 - Record the data server behind each cmsd recovery in the audit and the trace.
 - Compare that data server with the Rucio hosts in rucio_cmsd_compare_total, not the regional redirector.
+- Do not count opens that end in a cmsd stall as exhausted. Waiting clients inflated the count.
 
 * Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.16-1
 - XRD_OPENVERIFY_RUCIO_SELECT=geoip tries sites in the client's country first, then its continent, then the rest.

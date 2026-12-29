@@ -356,7 +356,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
             "xrootd_openverify_rucio_candidates_total"
          << (m_instance_label.empty() ? std::string() : ("{xrootd_instance=\"" + m_instance_label + "\"}")) << " "
          << m_rucio_candidates.load(std::memory_order_relaxed) << "\n"
-            "# HELP xrootd_openverify_rucio_exhausted_total Rucio returned PFNs but none accepted; fall through to cmsd.\n"
+            "# HELP xrootd_openverify_rucio_exhausted_total Rucio returned PFNs but none accepted. Excludes cmsd stalls.\n"
             "# TYPE xrootd_openverify_rucio_exhausted_total counter\n"
             "xrootd_openverify_rucio_exhausted_total"
          << (m_instance_label.empty() ? std::string() : ("{xrootd_instance=\"" + m_instance_label + "\"}")) << " "
@@ -469,7 +469,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                  << "\n";
         }
     }
-    body << "# HELP xrootd_openverify_exhaustion_total Exhausted opens by Rucio candidate exclusion source and checked CMSD recovery.\n"
+    body << "# HELP xrootd_openverify_exhaustion_total Exhausted opens by Rucio candidate exclusion source and checked CMSD recovery. Excludes cmsd stalls.\n"
             "# TYPE xrootd_openverify_exhaustion_total counter\n";
     for (size_t i = 0; i < std::size(kExclusions); ++i) {
         for (int recovered = 0; recovered < 2; ++recovered) {
@@ -1093,6 +1093,7 @@ void OpenVerifyMetrics::RecordExhaustion(size_t candidates, size_t incoming, boo
     }
     const int source = incoming == 0 ? 2 : (incoming == candidates ? 0 : 1);
     m_exclusions[source][recovered].fetch_add(1, std::memory_order_relaxed);
+    m_rucio_exhausted.fetch_add(1, std::memory_order_relaxed);
     NoteUpdate();
 }
 
@@ -1124,11 +1125,6 @@ void OpenVerifyMetrics::RecordRucioCandidates(size_t count) {
 void OpenVerifyMetrics::RecordRucioGeo(OpenVerifyGeoLevel level) {
     if (level == OpenVerifyGeoLevel::NotRanked) return;
     m_rucio_geo[static_cast<size_t>(level)].fetch_add(1, std::memory_order_relaxed);
-    NoteUpdate();
-}
-
-void OpenVerifyMetrics::RecordRucioExhausted() {
-    m_rucio_exhausted.fetch_add(1, std::memory_order_relaxed);
     NoteUpdate();
 }
 
