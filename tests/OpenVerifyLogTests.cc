@@ -55,6 +55,7 @@ int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     const bool audit = mode == "audit";
     const bool transit = mode == "transit";
+    const bool http = mode == "http";
     char dir[] = "/tmp/openverify-open-XXXXXX";
     if (audit && !mkdtemp(dir)) return 1;
     const auto prom = "/tmp/openverify-transit-" + std::to_string(getpid()) + ".prom";
@@ -72,6 +73,12 @@ int main(int argc, char** argv) {
         setenv("XRD_OPENVERIFY_AUDIT_PATH", path.c_str(), 1);
         setenv("XRD_OPENVERIFY_METRICS_PATH", "", 1);
     }
+    if (http) {
+        setenv("XRD_OPENVERIFY_RUCIO", "1", 1);
+        unsetenv("XRD_OPENVERIFY_RUCIO_ACCOUNT");
+        setenv("XRD_OPENVERIFY_RUCIO_IGNORE_PREFIX", "/store/user", 1);
+        setenv("XRD_OPENVERIFY_METRICS_PATH", "", 1);
+    }
     XrdSysLogger logger;
     XrdSysError log(&logger, "ofs_plugin");
     OpenVerifyCache cache;
@@ -82,6 +89,19 @@ int main(int argc, char** argv) {
     OpenVerifyStaticRedirect redirects;
     OpenVerifyFile file(std::make_unique<LocateFile>(), log, cache, metrics, flight, sites, rucio, false, false, "", "",
                         {}, redirects);
+    if (http) {
+        // cmsd would redirect test.root and answer EIO for the others. HTTP must not reach it.
+        XrdSecEntity client("https");
+        auto fails = [&](const char* path, XrdSfsFileOpenMode mode, int code) {
+            return file.open(path, mode, 0, &client, "") == SFS_ERROR && file.error.getErrInfo() == code;
+        };
+        const bool ok = fails("/store/data/test.root", SFS_O_RDONLY, ETIMEDOUT) &&  // no Rucio account
+                        fails("/store/user/a.root", SFS_O_RDONLY, ENOENT) && fails("/", SFS_O_RDONLY, ENOENT) &&
+                        fails("/store/data/new.root", SFS_O_CREAT, EROFS) &&
+                        file.Locate("/store/user/a.root", &client, "") == SFS_ERROR;
+        XrdSecEntity root("gsi");
+        return ok && file.open("/stall", SFS_O_RDONLY, 0, &root, "") == 5 ? 0 : 1;
+    }
     if (transit) {
         char config[] = "/tmp/openverify-config-XXXXXX";
         const int fd = mkstemp(config);

@@ -397,7 +397,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
     {
         static constexpr const char* kRequests[] = {"stat",  "locate",  "dirlist", "checksum", "statfs",
                                                     "xattr", "prepare", "plugin",  "modify",   "open_write"};
-        static constexpr const char* kResults[] = {"rucio", "redirect", "stall", "ok", "enoent", "error"};
+        static constexpr const char* kResults[] = {"rucio", "http_refused", "redirect", "stall", "ok", "enoent", "error"};
         static_assert(std::size(kRequests) == static_cast<size_t>(OpenVerifyRequest::Count));
         static_assert(std::size(kResults) == static_cast<size_t>(OpenVerifyRequestResult::Count));
         for (size_t q = 0; q < std::size(kRequests); ++q) {
@@ -426,7 +426,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
         static constexpr const char* kOutcomeNames[] = {
             "rucio_verified", "rucio_cache",     "rucio_unverified", "cmsd_verified", "cmsd_cache",
             "cmsd_unverified", "transit",        "skip",             "stall",         "retry_exhausted",
-            "observe",         "cmsd_error",     "cmsd_ok",          "other"};
+            "observe",         "http_refused",   "cmsd_error",       "cmsd_ok",       "other"};
         static_assert(sizeof(kOutcomeNames) / sizeof(kOutcomeNames[0]) == kOpenOutcomeCount,
                       "open outcome label count");
         for (int i = 0; i < kOpenOutcomeCount; ++i) {
@@ -952,6 +952,10 @@ OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio
         term.record_retry_exhausted = true;
         return term;
     }
+    if (finish == OpenVerifyFinish::HttpRefused) {
+        term.outcome = "http_refused";
+        return term;
+    }
     if (finish == OpenVerifyFinish::Error) {
         term.outcome = "cmsd_error";
         return term;
@@ -972,7 +976,7 @@ void OpenVerifyMetrics::RecordOpenOutcome(const std::string& outcome) {
     static constexpr const char* kOutcomeNames[] = {
         "rucio_verified", "rucio_cache",     "rucio_unverified", "cmsd_verified", "cmsd_cache",
         "cmsd_unverified", "transit",        "skip",             "stall",         "retry_exhausted",
-        "observe",         "cmsd_error",     "cmsd_ok",          "other"};
+        "observe",         "http_refused",   "cmsd_error",       "cmsd_ok",       "other"};
     static_assert(sizeof(kOutcomeNames) / sizeof(kOutcomeNames[0]) == kOpenOutcomeCount, "open outcome label count");
     int idx = kOpenOutcomeCount - 1;
     for (int i = 0; i < kOpenOutcomeCount; ++i) {
@@ -1094,9 +1098,11 @@ void OpenVerifyMetrics::RecordRouting(OpenVerifyRucioLookupResult reason, bool d
         NoteUpdate();
         return;
     }
-    size_t o = 0;
-    while (o + 1 < std::size(kFallbackOutcomes) && std::strcmp(terminal.outcome, kFallbackOutcomes[o]) != 0) ++o;
-    m_fallback[davs][r][o].fetch_add(1, std::memory_order_relaxed);
+    if (std::strcmp(terminal.outcome, "http_refused") != 0) {
+        size_t o = 0;
+        while (o + 1 < std::size(kFallbackOutcomes) && std::strcmp(terminal.outcome, kFallbackOutcomes[o]) != 0) ++o;
+        m_fallback[davs][r][o].fetch_add(1, std::memory_order_relaxed);
+    }
     if (reason == OpenVerifyRucioLookupResult::Empty) {
         m_empty_causes[davs][static_cast<size_t>(evidence.EmptyCause())].fetch_add(1, std::memory_order_relaxed);
     }

@@ -68,6 +68,7 @@ set_tests_properties(openverify_log_default PROPERTIES
     FAIL_REGULAR_EXPRESSION "/missing|/stall|DEBUG:|INFO:")
 add_test(NAME openverify_audit_open COMMAND openverify_log_tests audit)
 add_test(NAME openverify_transit_open COMMAND openverify_log_tests transit)
+add_test(NAME openverify_http_open COMMAND openverify_log_tests http)
 add_test(NAME openverify_log_debug COMMAND openverify_log_tests)
 set_tests_properties(openverify_log_debug PROPERTIES
     ENVIRONMENT "XRDDEBUG=1"

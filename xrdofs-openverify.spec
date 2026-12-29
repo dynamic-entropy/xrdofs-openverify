@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.20
+Version:        0.5.21
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,10 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.21-1
+- Do not ask cmsd for HTTP clients. They get a checked Rucio copy or an error, never an AAA redirector.
+- Count these errors as http_refused in open_outcome_total and requests_total.
+
 * Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.20-1
 - Count redirects sent without a successful check in unverified_total, by route, protocol and namespace.
 - Count HEAD and PROPFIND answered from Rucio as result="rucio" in requests_total, not as Rucio lookups of opens.

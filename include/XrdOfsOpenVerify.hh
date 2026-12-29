@@ -22,6 +22,13 @@
 int RecordOpenVerifyRequest(OpenVerifyMetrics& metrics, OpenVerifyRequest request, const char* path, int rc,
                             XrdOucErrInfo& error);
 
+// True if a request may only use Rucio copies: an HTTP client, with Rucio on and not in observe mode.
+bool OpenVerifyRucioOnly(const OpenVerifyRucio& rucio, bool observe, const XrdSecEntity* client);
+
+// Counts and refuses a write request of an HTTP client. Returns SFS_ERROR.
+int OpenVerifyRefuseHttpWrite(OpenVerifyMetrics& metrics, OpenVerifyRequest request, const char* path,
+                              XrdOucErrInfo& error);
+
 // Counts directory listings. Everything else goes to the wrapped directory.
 class OpenVerifyDirectory : public XrdSfsDirectory {
    public:
@@ -132,8 +139,13 @@ class OpenVerifyFileSystem : public XrdSfsFileSystem {
    private:
     void Configure();
     OpenVerifyFile* Wrap(std::unique_ptr<XrdSfsFile> f);
-    // HTTP clients ask for the size before they read. True if eInfo now redirects to a Rucio copy.
-    bool LocateForHttp(const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client, const char* opaque);
+    // HTTP does not work through AAA, so HTTP clients only get Rucio copies and cmsd is not asked.
+    bool RucioOnly(const XrdSecEntity* client) const;
+    // Redirect a request about a file to a checked Rucio copy, or fail.
+    int LocateForHttp(OpenVerifyRequest request, const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
+                      const char* opaque);
+    // Refuse a request that changes a file or directory.
+    int RefuseHttpWrite(const char* path, XrdOucErrInfo& eInfo);
     XrdSfsDirectory* Wrap(std::unique_ptr<XrdSfsDirectory> dir);
     int Count(OpenVerifyRequest request, const char* path, int rc, XrdOucErrInfo& error) {
         return RecordOpenVerifyRequest(m_metrics, request, path, rc, error);
@@ -145,8 +157,8 @@ class OpenVerifyFile : public XrdSfsFile {
     int open(const char* fileName, XrdSfsFileOpenMode openMode, mode_t createMode, const XrdSecEntity* client,
              const char* opaque = 0) override;
 
-    // Only looks for a checked Rucio copy. Returns SFS_REDIRECT with the target in `error`, or
-    // SFS_OK if there is none. Does not ask cmsd and does not count as an open.
+    // For HTTP clients: only looks for a checked Rucio copy. Returns SFS_REDIRECT with the target
+    // in `error`, or SFS_ERROR if there is none. Does not count as an open.
     int Locate(const char* fileName, const XrdSecEntity* client, const char* opaque);
 
     int close() override;

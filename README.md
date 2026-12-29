@@ -73,7 +73,16 @@ Rucio scheme selection follows the client wire protocol: `http`/`https` → Ruci
 
 OpenVerify sanitizes the **inbound** open path once to a CMS LFN (substring from the first `/store/`), stripping site prefixes such as `/eos/cms/` or `/dcache/uscmsdisk/`. That way a client that retries the federation with a PFN after load-balancer fallback ([xrootd#2394](https://github.com/xrootd/xrootd/issues/2394)) still hits Rucio/`cmsd` with `/store/...` instead of `http=400`. Rucio `list_replicas` and the wrapped cmsd `open` use that LFN. **Outbound** verify and client redirects keep the catalog PFN path (site prefix) that Rucio returned — or whatever path cmsd redirects with. Both dialects redirect with a full URL (`SFS_REDIRECT` with port `-1`). Because Rucio reports WebDAV replicas under its `davs` protocol id, and `dav`/`davs` are client-side input aliases that no HTTP client will follow in a `Location:` header, HTTP redirect URLs are translated to their wire scheme first (`davs://` → `https://`, `dav://` → `http://`).
 
-HTTP clients often send `HEAD` or `PROPFIND` before `GET`. From 0.5.19 the plugin answers these for `/store` paths with the same checked Rucio copy, and asks cmsd only if there is none. `root` clients still get their `stat` answer from cmsd. Full-URL redirects over HTTP need XRootD 6.2.0 or later.
+**HTTP clients only get Rucio copies.** HTTP redirects do not work through AAA, because the regional redirectors do not serve HTTPS. From 0.5.21 the plugin does not ask cmsd for HTTP clients, except in observe mode or without `XRD_OPENVERIFY_RUCIO`. `GET`, `HEAD`, `PROPFIND` and checksum requests go to a checked Rucio copy. Otherwise the client gets an error at once:
+
+| Case | Status |
+|------|--------|
+| Rucio has no copy for HTTP, or the path is in `RUCIO_IGNORE_PREFIX` or `SKIP_PREFIX` | 502 for paths with a static `xrootd.redirect` (normally `/store`), else 404 |
+| Rucio has copies, but none passed the check | 502 |
+| The Rucio lookup failed | 504 |
+| `PUT`, `MKCOL` and other changes | 403 |
+
+XRootD answers a 404 under `/store` with its static redirect to the AAA transit redirector, so the plugin cannot use 404 there. XRootD looks up a file before it deletes it, so `DELETE` is redirected to one of the copies, and that site decides. Full-URL redirects over HTTP need XRootD 6.2.0 or later.
 
 **Static xrootd.redirect fallback:** CMS global redirectors have `xrootd.redirect cms-xrd-transit.cern.ch:1094 ? /store`. When cmsd has no server for a file, XRootD replaces the ENOENT with this redirect after the plugin's `open()` returns, so OpenVerify never sees or verifies it. OpenVerify reads the same rules from the config file and counts these opens as `outcome=transit` (`source=xrootd` / `fallback=transit`) instead of `cmsd_error`. A client that comes back with this redirector in `tried=` gets the ENOENT, and that still counts as `cmsd_error`.
 

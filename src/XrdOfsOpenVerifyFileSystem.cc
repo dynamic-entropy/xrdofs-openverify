@@ -157,6 +157,9 @@ XrdSfsFile* OpenVerifyFileSystem::newFile(XrdOucErrInfo& einfo) {
 
 int OpenVerifyFileSystem::chksum(csFunc Func, const char* csName, const char* path, XrdOucErrInfo& eInfo,
                                  const XrdSecEntity* client, const char* opaque) {
+    if (Func != csSize && RucioOnly(client)) {
+        return LocateForHttp(OpenVerifyRequest::Checksum, path, eInfo, client, opaque);
+    }
     const int rc = m_next_sfs->chksum(Func, csName, path, eInfo, client, opaque);
     // csSize only asks for the length of a checksum type.
     return Func == csSize ? rc : Count(OpenVerifyRequest::Checksum, path, rc, eInfo);
@@ -164,6 +167,7 @@ int OpenVerifyFileSystem::chksum(csFunc Func, const char* csName, const char* pa
 
 int OpenVerifyFileSystem::chmod(const char* path, XrdSfsMode mode, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                 const char* opaque) {
+    if (RucioOnly(client)) return RefuseHttpWrite(path, eInfo);
     const int rc = m_next_sfs->chmod(path, mode, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Modify, path, rc, eInfo);
 }
@@ -176,6 +180,7 @@ void OpenVerifyFileSystem::EnvInfo(XrdOucEnv* envP) { m_next_sfs->EnvInfo(envP);
 
 int OpenVerifyFileSystem::exists(const char* path, XrdSfsFileExistence& eFlag, XrdOucErrInfo& eInfo,
                                  const XrdSecEntity* client, const char* opaque) {
+    if (RucioOnly(client)) return LocateForHttp(OpenVerifyRequest::Stat, path, eInfo, client, opaque);
     const int rc = m_next_sfs->exists(path, eFlag, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Stat, path, rc, eInfo);
 }
@@ -220,6 +225,7 @@ int OpenVerifyFileSystem::gpFile(gpfFunc& gpAct, XrdSfsGPFile& gpReq, XrdOucErrI
 
 int OpenVerifyFileSystem::mkdir(const char* path, XrdSfsMode mode, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                 const char* opaque) {
+    if (RucioOnly(client)) return RefuseHttpWrite(path, eInfo);
     const int rc = m_next_sfs->mkdir(path, mode, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Modify, path, rc, eInfo);
 }
@@ -230,53 +236,66 @@ int OpenVerifyFileSystem::prepare(XrdSfsPrep& pargs, XrdOucErrInfo& eInfo, const
 }
 
 int OpenVerifyFileSystem::rem(const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client, const char* opaque) {
+    if (RucioOnly(client)) return RefuseHttpWrite(path, eInfo);
     const int rc = m_next_sfs->rem(path, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Modify, path, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::remdir(const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                  const char* opaque) {
+    if (RucioOnly(client)) return RefuseHttpWrite(path, eInfo);
     const int rc = m_next_sfs->remdir(path, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Modify, path, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::rename(const char* oPath, const char* nPath, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                  const char* opaqueO, const char* opaqueN) {
+    if (RucioOnly(client)) return RefuseHttpWrite(oPath, eInfo);
     const int rc = m_next_sfs->rename(oPath, nPath, eInfo, client, opaqueO, opaqueN);
     return Count(OpenVerifyRequest::Modify, oPath, rc, eInfo);
 }
 
-bool OpenVerifyFileSystem::LocateForHttp(const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
-                                         const char* opaque) {
-    const std::string prot = OpenVerifyClientWireProt(client);
-    if (prot != "http" && prot != "https") return false;
-    if (m_observe || !m_rucio.Enabled()) return false;
-    if (OpenVerifyUrl::CmsLfnFromPath(path ? path : "").rfind("/store/", 0) != 0) return false;
+bool OpenVerifyFileSystem::RucioOnly(const XrdSecEntity* client) const {
+    return OpenVerifyRucioOnly(m_rucio, m_observe, client);
+}
+
+int OpenVerifyFileSystem::LocateForHttp(OpenVerifyRequest request, const char* path, XrdOucErrInfo& eInfo,
+                                        const XrdSecEntity* client, const char* opaque) {
+    int rc = SFS_ERROR;
     std::unique_ptr<XrdSfsFile> native(m_next_sfs->newFile(eInfo));
-    if (!native) return false;
-    const std::unique_ptr<OpenVerifyFile> file(Wrap(std::move(native)));
-    return file->Locate(path, client, opaque) == SFS_REDIRECT;
+    if (native) {
+        const std::unique_ptr<OpenVerifyFile> file(Wrap(std::move(native)));
+        rc = file->Locate(path, client, opaque);
+    } else {
+        eInfo.setErrInfo(ENOMEM, "cannot create a file object");
+    }
+    m_metrics.RecordRequest(
+        request, rc == SFS_REDIRECT ? OpenVerifyRequestResult::Rucio : OpenVerifyRequestResult::HttpRefused,
+        OpenVerifyUrl::CmsLfnFromPath(path ? path : ""));
+    return rc;
+}
+
+int OpenVerifyFileSystem::RefuseHttpWrite(const char* path, XrdOucErrInfo& eInfo) {
+    return OpenVerifyRefuseHttpWrite(m_metrics, OpenVerifyRequest::Modify, path, eInfo);
 }
 
 int OpenVerifyFileSystem::stat(const char* Name, struct stat* buf, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                const char* opaque) {
-    if (LocateForHttp(Name, eInfo, client, opaque)) {
-        m_metrics.RecordRequest(OpenVerifyRequest::Stat, OpenVerifyRequestResult::Rucio,
-                                OpenVerifyUrl::CmsLfnFromPath(Name));
-        return SFS_REDIRECT;
-    }
+    if (RucioOnly(client)) return LocateForHttp(OpenVerifyRequest::Stat, Name, eInfo, client, opaque);
     const int rc = m_next_sfs->stat(Name, buf, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Stat, Name, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::stat(const char* path, mode_t& mode, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                const char* opaque) {
+    if (RucioOnly(client)) return LocateForHttp(OpenVerifyRequest::Stat, path, eInfo, client, opaque);
     const int rc = m_next_sfs->stat(path, mode, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Stat, path, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::truncate(const char* path, XrdSfsFileOffset fsize, XrdOucErrInfo& eInfo,
                                    const XrdSecEntity* client, const char* opaque) {
+    if (RucioOnly(client)) return RefuseHttpWrite(path, eInfo);
     const int rc = m_next_sfs->truncate(path, fsize, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Modify, path, rc, eInfo);
 }

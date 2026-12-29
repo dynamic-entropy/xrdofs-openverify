@@ -145,6 +145,20 @@ void LogOpenVerifyFail(XrdSysError& log, const char* source, const std::string& 
     log.Emsg(" DEBUG", "openverify_fail", msg.c_str());
 }
 
+// XRootD turns the error into the HTTP status.
+void SetHttpError(XrdOucErrInfo& err, OpenVerifyRucioLookupResult status, bool static_redirect) {
+    using Result = OpenVerifyRucioLookupResult;
+    if (status == Result::Timeout || status == Result::Error || status == Result::AuthError) {
+        err.setErrInfo(ETIMEDOUT, "the Rucio lookup failed");  // 504
+    } else if (status == Result::Ok) {
+        err.setErrInfo(EHOSTUNREACH, "no copy of the file is available over HTTP");  // 502
+    } else {
+        // XRootD answers ENOENT with its static redirect to the AAA transit redirector, which
+        // does not work over HTTP. No other error gives 404.
+        err.setErrInfo(static_redirect ? EHOSTUNREACH : ENOENT, "Rucio has no copy of the file for HTTP");
+    }
+}
+
 std::string HostPortFromErrInfo(XrdOucErrInfo& err) {
     int port = 0;
     const char* host = err.getErrText(port);
@@ -154,6 +168,18 @@ std::string HostPortFromErrInfo(XrdOucErrInfo& err) {
 }
 
 }  // namespace
+
+bool OpenVerifyRucioOnly(const OpenVerifyRucio& rucio, bool observe, const XrdSecEntity* client) {
+    return !observe && rucio.Enabled() && ClientIsHttp(client);
+}
+
+int OpenVerifyRefuseHttpWrite(OpenVerifyMetrics& metrics, OpenVerifyRequest request, const char* path,
+                              XrdOucErrInfo& error) {
+    metrics.RecordRequest(request, OpenVerifyRequestResult::HttpRefused,
+                          OpenVerifyUrl::CmsLfnFromPath(path ? path : ""));
+    error.setErrInfo(EROFS, "this redirector is read-only over HTTP");  // 403
+    return SFS_ERROR;
+}
 
 OpenVerifyFile::OpenVerifyFile(std::unique_ptr<XrdSfsFile> wrapF, XrdSysError& log, OpenVerifyCache& cache,
                                OpenVerifyMetrics& metrics, OpenVerifySingleFlight& single_flight,
@@ -184,8 +210,11 @@ int OpenVerifyFile::Locate(const char* fileName, const XrdSecEntity* client, con
 
 int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode_t createMode,
                          const XrdSecEntity* client, const char* opaque) {
+    // HTTP does not work through AAA. HTTP clients only get Rucio copies.
+    const bool rucio_only = OpenVerifyRucioOnly(m_rucio, m_observe, client);
     // PUT/CREATE-style requests should not go through open-verify.
     if (ShouldBypassOpenVerify(openMode)) {
+        if (rucio_only) return OpenVerifyRefuseHttpWrite(m_metrics, OpenVerifyRequest::OpenWrite, fileName, error);
         const int rc = m_wrapped->open(fileName, openMode, createMode, client, opaque);
         return RecordOpenVerifyRequest(m_metrics, OpenVerifyRequest::OpenWrite, fileName, rc, m_wrapped->error);
     }
@@ -231,7 +260,9 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     // --- Rucio-first locate (feature-flagged) ---------------------------------
     // SKIP_PREFIX: no REST and no verify; cmsd still locates (see skip_prefix hop).
     // Observe: no Rucio either, so the client always gets the unchanged cmsd redirect.
-    if (!m_observe && skip_reason.empty() && m_rucio.Enabled() && !pathStr.empty()) {
+    // Rucio has no other CMS names than /store/...
+    const bool in_rucio = rucio_only ? pathStr.rfind("/store/", 0) == 0 : !pathStr.empty();
+    if (!m_observe && skip_reason.empty() && m_rucio.Enabled() && in_rucio) {
         const std::string scheme = OpenVerifyRucioSchemeFromProt(OpenVerifyClientWireProt(client).c_str());
         const std::string client_ip = OpenVerifyClientAddress(client);
 
@@ -380,7 +411,8 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         }
     }
 
-    if (m_locate_only) return accepted ? SFS_REDIRECT : SFS_OK;
+    if (rucio_only && !accepted) SetHttpError(error, fallback.status, m_static_redirect.Applies(fileName, opaque));
+    if (m_locate_only) return accepted ? SFS_REDIRECT : SFS_ERROR;
 
     // --- cmsd fallback (base OFS) ---------------------------------------------
     // Fresh attempt budget for cmsd (Rucio failures still feed tried=).
@@ -408,6 +440,11 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         }
         if (term.record_static_fallback) m_metrics.RecordStaticFallback("transit");
     };
+
+    if (rucio_only && !accepted) {
+        noteTerminal(OpenVerifyFinish::HttpRefused);
+        return SFS_ERROR;
+    }
 
     while (retry && retry_count < max_retries) {
         // if max_retries exhausts and open_verify fail on all of them

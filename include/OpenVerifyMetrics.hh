@@ -20,8 +20,9 @@
 class OpenVerifyHostReliability;
 
 // How open() finished. Stall is a cmsd SFS_STALL return. Redirect is SFS_REDIRECT with no accept.
+// HttpRefused is an open by an HTTP client without a usable Rucio copy; cmsd was not asked.
 // Error / Ok / Other are the remaining non-accept returns (SFS_ERROR, SFS_OK, anything else).
-enum class OpenVerifyFinish : int { Stall, Accepted, Redirect, Error, Ok, Other };
+enum class OpenVerifyFinish : int { Stall, Accepted, Redirect, HttpRefused, Error, Ok, Other };
 
 // One open() produces exactly one of these. record_accept is false for unverified
 // pass-through (queue congestion, cleartext bearer, unparsed URL): the client still
@@ -58,8 +59,9 @@ enum class OpenVerifyRequest : int {
     Count
 };
 // Rucio is a redirect to a checked Rucio copy, Redirect one that XRootD returned.
+// HttpRefused is an HTTP request that Rucio cannot answer; cmsd was not asked.
 // Enoent is separate from Error: XRootD may answer it with a static redirect.
-enum class OpenVerifyRequestResult : int { Rucio, Redirect, Stall, Ok, Enoent, Error, Count };
+enum class OpenVerifyRequestResult : int { Rucio, HttpRefused, Redirect, Stall, Ok, Enoent, Error, Count };
 
 // In-memory counters for OpenVerify cache / verify runs; optional text file mirror (Prometheus text format).
 //
@@ -400,7 +402,7 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_loc_cmsd_unverified{0};
     std::atomic<uint64_t> m_loc_xrootd_passthrough{0};
     std::atomic<uint64_t> m_loc_skip_passthrough{0};
-    static constexpr int kOpenOutcomeCount = 14;
+    static constexpr int kOpenOutcomeCount = 15;
     std::atomic<uint64_t> m_open_outcome[kOpenOutcomeCount]{};
     std::atomic<uint64_t> m_rucio_curl_tcp_reused{0};
     std::atomic<uint64_t> m_rucio_curl_tcp_new{0};

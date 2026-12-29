@@ -385,7 +385,7 @@
       "type": "timeseries",
       "id": 210,
       "title": "Outcome of each open",
-      "description": "Every read open ends in exactly one of these, without stalls (see the stat above). unverified = sent without a check. retry_exhausted = three cmsd destinations failed and the client got the last one. cmsd_error = cmsd returned an error. skip = SKIP_PREFIX.",
+      "description": "Every read open ends in exactly one of these, without stalls (see the stat above). unverified = sent without a check. retry_exhausted = three cmsd destinations failed and the client got the last one. http_refused = an HTTP client asked for a file without a usable Rucio copy. cmsd_error = cmsd returned an error. skip = SKIP_PREFIX.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -582,7 +582,7 @@
       "type": "timeseries",
       "id": 214,
       "title": "Redirects by protocol and route",
-      "description": "Checked and unchecked redirects (0.5.20+). davs = HTTP clients. ignored = cmsd redirects for RUCIO_IGNORE_PREFIX paths.",
+      "description": "Checked and unchecked redirects (0.5.20+). davs = HTTP clients, which only get Rucio copies from 0.5.21. davs refused = no usable Rucio copy, so the client got an error. ignored = cmsd redirects for RUCIO_IGNORE_PREFIX paths.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -604,6 +604,17 @@
           "editorMode": "code",
           "range": true,
           "legendFormat": "{{protocol}} {{route}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(xrootd_openverify_open_outcome_total{outcome=\"http_refused\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "refId": "B",
+          "editorMode": "code",
+          "range": true,
+          "legendFormat": "davs refused"
         }
       ],
       "fieldConfig": {
@@ -657,7 +668,7 @@
       "type": "timeseries",
       "id": 53,
       "title": "Rucio copy that was accepted",
-      "description": "Position of the copy that passed a check or the positive cache. exhausted = none of the copies was accepted and the open went to cmsd, without stalls.",
+      "description": "Position of the copy that passed a check or the positive cache. exhausted = none of the copies was accepted, without stalls. The open then went to cmsd, or failed for an HTTP client.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2131,7 +2142,7 @@
   "timezone": "",
   "title": "CMS XRootD OpenVerify",
   "uid": "openverify-cms-ops",
-  "version": 17,
+  "version": 18,
   "weekStart": "",
   "description": "Where the redirector sent each open, whether that was checked, and which sites fail. Queue, cache and timing panels are on the OpenVerify developer dashboard. Requests other than read opens are on the CMSD readiness dashboard."
 }
