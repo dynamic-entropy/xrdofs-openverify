@@ -521,25 +521,33 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
         return XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errDataError, 0, "openverify_empty_file"};
     }
 
-    XrdCl::ChunkList chunks;
     const uint32_t totalLen = (size == 1) ? 1u : 2u;
-    chunks.reserve(totalLen);
-
     std::array<char, 2> buf{};
     // Point each chunk at its own byte. A null chunk buffer plus a shared
     // buffer depends on XrdCl packing, which a short OK reply would hide.
+    XrdCl::ChunkList chunks;
+    chunks.reserve(totalLen);
     chunks.emplace_back(0, 1, buf.data());
     if (size > 1) {
         chunks.emplace_back(size - 1, 1, buf.data() + 1);
     }
 
-    XrdCl::VectorReadInfo* vri = nullptr;
-    st = f.VectorRead(chunks, nullptr, vri, probe_timeout);
     uint32_t got = 0;
-    if (vri) {
-        got = vri->GetSize();
-        delete vri;
-        vri = nullptr;
+    auto read_chunks = [&](const XrdCl::ChunkList& list) {
+        XrdCl::VectorReadInfo* vri = nullptr;
+        st = f.VectorRead(list, nullptr, vri, probe_timeout);
+        const std::unique_ptr<XrdCl::VectorReadInfo> info(vri);
+        if (info) got += info->GetSize();
+    };
+    if (useHttp) {
+        // One range per request. XrdClHttp up to 6.2.3 rejects the quoted multipart boundary
+        // that dCache sends for several. A plain Read would start to read the whole file ahead.
+        for (const auto& chunk : chunks) {
+            read_chunks({chunk});
+            if (!st.IsOK()) break;
+        }
+    } else {
+        read_chunks(chunks);
     }
 
     if (!st.IsOK() || got < totalLen) {

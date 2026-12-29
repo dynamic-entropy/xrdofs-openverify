@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.18
+Version:        0.5.19
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,11 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.19-1
+- Check HTTPS copies with one byte range per request. XrdClHttp rejects valid multipart replies from dCache.
+- Redirect HEAD and PROPFIND from HTTP clients to a checked Rucio copy, as for GET.
+- Keep check results for https and root apart when a site serves both on one port.
+
 * Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.18-1
 - Limit checks of cmsd redirects to half of MAX_INFLIGHT (XRD_OPENVERIFY_MAX_INFLIGHT_CMSD).
   cmsd redirects beyond it go to the client unverified and count as cmsd_limit.

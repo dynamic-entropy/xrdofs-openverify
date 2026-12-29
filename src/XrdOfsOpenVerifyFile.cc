@@ -172,6 +172,13 @@ OpenVerifyFile::OpenVerifyFile(std::unique_ptr<XrdSfsFile> wrapF, XrdSysError& l
       m_skip_prefixes(std::move(skip_prefixes)),
       m_static_redirect(static_redirect) {}
 
+int OpenVerifyFile::Locate(const char* fileName, const XrdSecEntity* client, const char* opaque) {
+    m_locate_only = true;
+    const int rc = open(fileName, SFS_O_RDONLY, 0, client, opaque);
+    m_locate_only = false;
+    return rc;
+}
+
 int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode_t createMode,
                          const XrdSecEntity* client, const char* opaque) {
     // PUT/CREATE-style requests should not go through open-verify.
@@ -180,7 +187,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         return RecordOpenVerifyRequest(m_metrics, OpenVerifyRequest::OpenWrite, fileName, rc, m_wrapped->error);
     }
     static const bool debug = std::getenv("XRDDEBUG") != nullptr;
-    m_metrics.RecordOpenStarted();
+    if (!m_locate_only) m_metrics.RecordOpenStarted();
 
     int rc = 0;
     std::string tried_hosts;  // hosts OpenVerify added this open; merged into cgi `tried=`
@@ -216,6 +223,8 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     const std::string pathStr = OpenVerifyUrl::CmsLfnFromPath(fileName ? fileName : "");
     const std::string skip_reason = OpenVerifyRucioMatchedIgnorePrefix(pathStr, m_skip_prefixes);
     const auto client_tried = ParseTriedHosts(opaque);
+    // Some sites serve root and https on one port. A result for one says nothing about the other.
+    const std::string http_scheme = ClientIsHttp(client) ? "https" : "";
     // --- Rucio-first locate (feature-flagged) ---------------------------------
     // SKIP_PREFIX: no REST and no verify; cmsd still locates (see skip_prefix hop).
     // Observe: no Rucio either, so the client always gets the unchanged cmsd redirect.
@@ -281,7 +290,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 ++rucio_sites_tried;
                 OpenVerifyMetrics::RedirectTimer hop(m_metrics);
 
-                const auto key = MakeOpenVerifyCacheKey(verify_path, hostStr, portVal);
+                const auto key = MakeOpenVerifyCacheKey(verify_path, hostStr, portVal, http_scheme);
                 const auto cached = m_cache.Get(key);
                 // Opaque is only for bearer extraction inside open_verify — never put on the
                 // probe URL (Rucio verifies a concrete PFN; client tried=/gsiusrpxy must not apply).
@@ -365,6 +374,8 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
             if (!accepted && debug) m_log.Emsg(" DEBUG", "openverify rucio_exhausted", pathStr.c_str());
         }
     }
+
+    if (m_locate_only) return accepted ? SFS_REDIRECT : SFS_OK;
 
     // --- cmsd fallback (base OFS) ---------------------------------------------
     // Fresh attempt budget for cmsd (Rucio failures still feed tried=).
@@ -479,7 +490,8 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         hostStr = BracketIpv6Host(hostStr);
         std::string hostPort = (portVal < 0) ? hostStr : (hostStr + ":" + std::to_string(portVal));
 
-        const auto key = MakeOpenVerifyCacheKey(verify_path, hostStr, portVal, redirect_scheme);
+        const auto key = MakeOpenVerifyCacheKey(verify_path, hostStr, portVal,
+                                                redirect_scheme.empty() ? http_scheme : redirect_scheme);
         // Host-only direct-server rewrite drops the URL path. Skip it when the
         // client would then open a different path from the one we probed.
         const bool direct_same_path = m_direct_server && SameVerifyPath(pathStr, verify_path);

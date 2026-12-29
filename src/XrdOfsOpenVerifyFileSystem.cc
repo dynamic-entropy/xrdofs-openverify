@@ -128,7 +128,7 @@ XrdSfsDirectory* OpenVerifyFileSystem::Wrap(std::unique_ptr<XrdSfsDirectory> dir
     return dir ? new OpenVerifyDirectory(std::move(dir), m_metrics) : nullptr;
 }
 
-XrdSfsFile* OpenVerifyFileSystem::Wrap(std::unique_ptr<XrdSfsFile> f) {
+OpenVerifyFile* OpenVerifyFileSystem::Wrap(std::unique_ptr<XrdSfsFile> f) {
     if (!f) return nullptr;
     return new OpenVerifyFile(std::move(f), m_log, m_cache, m_metrics, m_single_flight, m_host_reliability, m_rucio,
                               m_observe, m_direct_server, m_ov_cert, m_ov_key, m_skip_prefixes, m_static_redirect);
@@ -246,8 +246,21 @@ int OpenVerifyFileSystem::rename(const char* oPath, const char* nPath, XrdOucErr
     return Count(OpenVerifyRequest::Modify, oPath, rc, eInfo);
 }
 
+bool OpenVerifyFileSystem::LocateForHttp(const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
+                                         const char* opaque) {
+    const std::string prot = OpenVerifyClientWireProt(client);
+    if (prot != "http" && prot != "https") return false;
+    if (m_observe || !m_rucio.Enabled()) return false;
+    if (OpenVerifyUrl::CmsLfnFromPath(path ? path : "").rfind("/store/", 0) != 0) return false;
+    std::unique_ptr<XrdSfsFile> native(m_next_sfs->newFile(eInfo));
+    if (!native) return false;
+    const std::unique_ptr<OpenVerifyFile> file(Wrap(std::move(native)));
+    return file->Locate(path, client, opaque) == SFS_REDIRECT;
+}
+
 int OpenVerifyFileSystem::stat(const char* Name, struct stat* buf, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                const char* opaque) {
+    if (LocateForHttp(Name, eInfo, client, opaque)) return Count(OpenVerifyRequest::Stat, Name, SFS_REDIRECT, eInfo);
     const int rc = m_next_sfs->stat(Name, buf, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Stat, Name, rc, eInfo);
 }

@@ -42,6 +42,8 @@ class OpenVerifyDirectory : public XrdSfsDirectory {
     OpenVerifyMetrics& m_metrics;
 };
 
+class OpenVerifyFile;
+
 class OpenVerifyFileSystem : public XrdSfsFileSystem {
    public:
     XrdSfsDirectory* newDir(char* user = 0, int monid = 0) override;
@@ -129,7 +131,9 @@ class OpenVerifyFileSystem : public XrdSfsFileSystem {
 
    private:
     void Configure();
-    XrdSfsFile* Wrap(std::unique_ptr<XrdSfsFile> f);
+    OpenVerifyFile* Wrap(std::unique_ptr<XrdSfsFile> f);
+    // HTTP clients ask for the size before they read. True if eInfo now redirects to a Rucio copy.
+    bool LocateForHttp(const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client, const char* opaque);
     XrdSfsDirectory* Wrap(std::unique_ptr<XrdSfsDirectory> dir);
     int Count(OpenVerifyRequest request, const char* path, int rc, XrdOucErrInfo& error) {
         return RecordOpenVerifyRequest(m_metrics, request, path, rc, error);
@@ -140,6 +144,10 @@ class OpenVerifyFile : public XrdSfsFile {
    public:
     int open(const char* fileName, XrdSfsFileOpenMode openMode, mode_t createMode, const XrdSecEntity* client,
              const char* opaque = 0) override;
+
+    // Only looks for a checked Rucio copy. Returns SFS_REDIRECT with the target in `error`, or
+    // SFS_OK if there is none. Does not ask cmsd and does not count as an open.
+    int Locate(const char* fileName, const XrdSecEntity* client, const char* opaque);
 
     int close() override;
 
@@ -204,6 +212,8 @@ class OpenVerifyFile : public XrdSfsFile {
     const OpenVerifyStaticRedirect& m_static_redirect;
 
    private:
+    bool m_locate_only{false};
+
     // On success, optionally fills final_host/final_port with the data server XrdCl reached.
     // On failure, optionally fills fail_stage (open / stat / vector_read / …).
     XrdCl::XRootDStatus open_verify(const std::string& key, const char* opaque, const XrdSecEntity* client,
