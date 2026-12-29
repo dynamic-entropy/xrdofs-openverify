@@ -2,12 +2,20 @@
 
 #include <chrono>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "OpenVerifyMetrics.hh"
 
 class XrdSysError;
 class XrdSecEntity;
+
+// Compares the data server behind a cmsd accept with the Rucio hosts (bare and host:port spellings).
+// overlap: Rucio listed this server. same_domain: Rucio listed another host of its domain, usually the
+// gateway of the same site. Sites can share a domain (in2p3.fr). catalog_disagree: no such host.
+// unknown: no name to compare, for example an IP address.
+const char* OpenVerifyCompareServer(const std::unordered_set<std::string>& rucio_hosts, const std::string& host,
+                                    int port);
 
 // Per-open facts, independent of the lifetime of the candidate vector and redirect rewrites.
 struct OpenVerifyFallback {
@@ -21,6 +29,8 @@ struct OpenVerifyFallback {
     int negative_cache{0};
     int failed{0};
     std::string gateway;
+    // Where the probe of an accepted cmsd redirect ended, host:port. Empty when XrdCl did not report it.
+    std::string data_server;
     // Sampled LFNs and optional exhaustive recovery tracing share one record. Never retain the incoming CGI or identity
     // beyond open().
     bool trace{false};

@@ -42,6 +42,24 @@ struct OpenVerifyTerminal {
 OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio, bool from_xrootd, bool from_skip,
                                        const char* accept_kind, bool observe, int retry_count, int max_retries);
 
+// Requests other than a read open. The plugin forwards them, mostly to cmsd.
+// OpenWrite covers every open that may write or create. Modify is chmod, mkdir, mv, rm, rmdir and truncate.
+enum class OpenVerifyRequest : int {
+    Stat,
+    Locate,
+    Dirlist,
+    Checksum,
+    Statfs,
+    Xattr,
+    Prepare,
+    Plugin,
+    Modify,
+    OpenWrite,
+    Count
+};
+// Enoent is separate from Error: XRootD may answer it with a static redirect.
+enum class OpenVerifyRequestResult : int { Redirect, Stall, Ok, Enoent, Error, Count };
+
 // In-memory counters for OpenVerify cache / verify runs; optional text file mirror (Prometheus text format).
 //
 // XRD_OPENVERIFY_METRICS_PATH: absolute path of the .prom file to write. For node_exporter, use
@@ -201,9 +219,11 @@ class OpenVerifyMetrics {
     void RecordAuditWrite(bool success);
     void RecordTraceWrite(bool success, bool exhausted_recovery);
     void RecordExhaustion(size_t candidates, size_t incoming, bool recovered, const char* retry_code);
-    // After rucio exhaust, cmsd accepted: was that host already in the Rucio PFN list?
-    // result: overlap | catalog_disagree (diagnostic; sum equals recovered).
+    // After rucio exhaust, cmsd accepted: is that server at a site Rucio listed?
+    // result: see OpenVerifyCompareServer (sum equals recovered).
     void RecordRucioCmsdCompare(const std::string& result);
+    // One request other than a read open, forwarded to the wrapped OFS.
+    void RecordRequest(OpenVerifyRequest request, OpenVerifyRequestResult result, const std::string& lfn);
     // One plugin open() entered the verify path (not a write/create bypass).
     void RecordOpenStarted();
     // Terminal label for that open. Unknown labels count as other.
@@ -332,6 +352,9 @@ class OpenVerifyMetrics {
     static constexpr const char* kNamespaces[] = {
         "/store/data",   "/store/mc",   "/store/hidata", "/store/group", "/store/user", "/store/unmerged",
         "/store/relval", "/store/test", "/store/himc",   "/tmp",         "other"};
+    static size_t NamespaceIndex(const std::string& lfn);
+    std::atomic<uint64_t> m_requests[static_cast<int>(OpenVerifyRequest::Count)]
+                                    [static_cast<int>(OpenVerifyRequestResult::Count)][std::size(kNamespaces)]{};
     static constexpr const char* kRoutes[] = {"rucio", "cmsd", "ignored"};
     std::atomic<uint64_t> m_checked[2][std::size(kRoutes)][std::size(kNamespaces)]{};
     // Fixed label sets only. The first two outcomes are verified and cache recoveries.
@@ -359,8 +382,8 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_rucio_exhausted{0};
     std::array<std::atomic<uint64_t>, 5> m_rucio_geo{};  // by OpenVerifyGeoLevel
     std::atomic<uint64_t> m_rucio_exhausted_recovered{0};
-    std::atomic<uint64_t> m_rucio_cmsd_compare_overlap{0};
-    std::atomic<uint64_t> m_rucio_cmsd_compare_catalog_disagree{0};
+    static constexpr const char* kCompareResults[] = {"overlap", "same_domain", "catalog_disagree", "unknown"};
+    std::atomic<uint64_t> m_rucio_cmsd_compare[std::size(kCompareResults)]{};
     std::atomic<uint64_t> m_opens{0};
     std::atomic<uint64_t> m_loc_rucio_verified{0};
     std::atomic<uint64_t> m_loc_rucio_cache{0};

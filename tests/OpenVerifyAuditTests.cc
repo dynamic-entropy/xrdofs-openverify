@@ -44,6 +44,14 @@ int main(int argc, char** argv) {
     setenv("XRD_OPENVERIFY_AUDIT_TRACE_EXHAUSTED", exhaustive || skipped || !enabled ? "1" : "0", 1);
     Check(OpenVerifyFallback::TraceExhausted() == (exhaustive || skipped), "exhaustion trace needs audit");
     Check(OpenVerifyFallback::TraceSelected("/store/data/test.root") == skipped, "trace selection");
+    const std::unordered_set<std::string> rucio = {"xrootd-local.unl.edu", "xrootd-local.unl.edu:1094",
+                                                   "[2001:db8::1]:1094"};
+    auto compare = [&](const char* host, int port) { return std::string(OpenVerifyCompareServer(rucio, host, port)); };
+    Check(compare("xrootd-local.unl.edu", 1094) == "overlap", "server listed by Rucio");
+    Check(compare("red-xfer1.unl.edu", 1094) == "same_domain", "other server of a listed site");
+    Check(compare("cmsdcadisk.fnal.gov", 1094) == "catalog_disagree", "site not listed by Rucio");
+    for (const char* host : {"", "192.0.2.1", "[2001:db8::2]", "localhost", "unl.edu"})
+        Check(compare(host, 1094) == "unknown", "no domain to compare");
     XrdSysLogger logger;
     XrdSysError log(&logger, "audit_test");
     using Result = OpenVerifyRucioLookupResult;
@@ -52,6 +60,7 @@ int main(int argc, char** argv) {
         OpenVerifyMetrics metrics;
         OpenVerifyFallback f;
         f.gateway = "regional.example:1094";
+        f.data_server = "server.example:1095";
         f.started = f.listed = std::chrono::steady_clock::now();
         auto finish = [&](Finish what, const char* kind, bool direct = false, bool transit = false) {
             auto terminal = ClassifyOpenTerminal(what, direct, transit, false, kind, false, 3, 3);
@@ -145,7 +154,9 @@ int main(int argc, char** argv) {
             while (std::getline(in, line)) {
                 const auto j = nlohmann::json::parse(line);
                 Check(j.at("lfn") == "/store/data/a\"\nb" && line.find("SECRET") == std::string::npos, "redaction");
-                Check(j.at("cmsd_host") == f.gateway && j.at("cmsd_attempts") == 2, "gateway");
+                Check(j.at("cmsd_host") == f.gateway && j.at("data_server") == f.data_server &&
+                          j.at("cmsd_attempts") == 2,
+                      "gateway and data server");
                 if (n == 0)
                     Check(j.at("reason") == "empty" && j.at("empty_cause") == "http_404" &&
                               j.at("rucio_cache_hit") == true && j.at("disposition") == "verified",

@@ -166,7 +166,28 @@ nlohmann::json Hosts(const std::vector<std::string>& values) {
     }
     return hosts;
 }
+
+// Everything after the first label. Empty for IP addresses and for names with fewer than three labels.
+std::string_view Domain(std::string_view host) {
+    if (host.find_first_not_of("0123456789.") == host.npos || host.find(':') != host.npos) return {};
+    const auto dot = host.find('.');
+    if (dot == host.npos) return {};
+    host.remove_prefix(dot + 1);
+    return host.find('.') == host.npos ? std::string_view{} : host;
+}
 }  // namespace
+
+const char* OpenVerifyCompareServer(const std::unordered_set<std::string>& rucio_hosts, const std::string& host,
+                                    int port) {
+    if (host.empty()) return "unknown";
+    if (IsInTriedList(rucio_hosts, host, port)) return "overlap";
+    const auto domain = Domain(host);
+    if (domain.empty()) return "unknown";
+    for (const auto& listed : rucio_hosts) {
+        if (Domain(std::string_view(listed).substr(0, listed.find(':'))) == domain) return "same_domain";
+    }
+    return "catalog_disagree";
+}
 
 void OpenVerifyFallback::TraceHost(std::vector<std::string>& hosts, const std::string& value) {
     if (!trace && !(status == OpenVerifyRucioLookupResult::Ok && TraceExhausted())) return;
@@ -239,6 +260,7 @@ void OpenVerifyFallback::Finish(OpenVerifyMetrics& metrics, XrdSysError& log, co
                                      {"outcome", terminal.outcome},
                                      {"route", terminal.source},
                                      {"gateway", Identifier(gateway.c_str())},
+                                     {"data_server", Identifier(data_server.c_str())},
                                      {"rucio_candidates", candidates},
                                      {"incoming_match_count", tried},
                                      {"sampled_lfn", trace},
@@ -285,6 +307,7 @@ void OpenVerifyFallback::Finish(OpenVerifyMetrics& metrics, XrdSysError& log, co
                                 {"negative_cache", negative_cache},
                                 {"failed_attempts", failed},
                                 {"cmsd_host", safe_host ? gateway : ""},
+                                {"data_server", Identifier(data_server.c_str())},
                                 {"cmsd_attempts", cmsd_attempts},
                                 {"disposition", terminal.disposition},
                                 {"lookup_us", duration_cast<microseconds>(listed - started).count()},

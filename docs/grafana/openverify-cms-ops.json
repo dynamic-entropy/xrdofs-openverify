@@ -2429,7 +2429,7 @@
       "type": "timeseries",
       "id": 303,
       "title": "cmsd recovery vs Rucio catalog",
-      "description": "After Rucio exhaust, cmsd accepted a site. overlap = that host was already in the Rucio PFN list (probe or ordering problem). catalog_disagree = cmsd named a host Rucio did not list. The two results sum to cmsd recovered after Rucio exhaust.",
+      "description": "After Rucio exhaust, cmsd accepted a site. Compares the data server behind it with the Rucio hosts (0.5.17+). overlap = Rucio listed that server. same_domain = Rucio listed another host of its domain, usually the same site. catalog_disagree = no listed host in that domain. unknown = no name to compare. The results sum to cmsd recovered after Rucio exhaust.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

@@ -109,18 +109,6 @@ void IndexRucioHosts(const std::vector<OpenVerifyRucioCandidate>& candidates, st
     }
 }
 
-// After Rucio exhaust + cmsd accept: overlap = cmsd host was in Rucio list (skipped /
-// tried= / quarantine / cmsd ignored tried=); catalog_disagree = cmsd host absent from list.
-void RecordCmsdAfterRucioExhaust(OpenVerifyMetrics& metrics, const std::string& cmsd_host, int cmsd_port,
-                                 const std::unordered_set<std::string>& rucio_hosts) {
-    // Durable: cmsd openverify succeeded after every Rucio PFN failed/was skipped.
-    metrics.RecordRucioExhaustedRecovered();
-    // Temporary diagnostic: hostname overlap vs Rucio list (redirector vs direct site).
-    const bool overlap = IsInTriedList(rucio_hosts, cmsd_host, cmsd_port);
-    const char* result = overlap ? "overlap" : "catalog_disagree";
-    metrics.RecordRucioCmsdCompare(result);
-}
-
 const char* RucioLookupResultLabel(OpenVerifyRucioLookupResult status) {
     switch (status) {
         case OpenVerifyRucioLookupResult::Ok:
@@ -185,7 +173,8 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                          const XrdSecEntity* client, const char* opaque) {
     // PUT/CREATE-style requests should not go through open-verify.
     if (ShouldBypassOpenVerify(openMode)) {
-        return m_wrapped->open(fileName, openMode, createMode, client, opaque);
+        const int rc = m_wrapped->open(fileName, openMode, createMode, client, opaque);
+        return RecordOpenVerifyRequest(m_metrics, OpenVerifyRequest::OpenWrite, fileName, rc, m_wrapped->error);
     }
     static const bool debug = std::getenv("XRDDEBUG") != nullptr;
     m_metrics.RecordOpenStarted();
@@ -210,6 +199,13 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         if (tried_hosts.size() != before) fallback.TraceHost(additions, endpoint);
     };
     std::unordered_set<std::string> rucio_host_index;
+    // cmsd names a regional redirector, so only the server behind it says which site saved the open.
+    auto noteCmsdServer = [&](const std::string& host, int port) {
+        if (!host.empty()) fallback.data_server = port < 0 ? host : host + ":" + std::to_string(port);
+        if (fallback.status != OpenVerifyRucioLookupResult::Ok) return;
+        m_metrics.RecordRucioExhaustedRecovered();
+        m_metrics.RecordRucioCmsdCompare(OpenVerifyCompareServer(rucio_host_index, host, port));
+    };
     // Sanitize inbound path once to CMS LFN for Rucio list_replicas and cmsd open.
     // Clients that bounce after a PFN redirect (xrootd#2394) otherwise reopen
     // /eos/cms/store/... here and get Rucio http=400. Outbound redirects still use
@@ -535,14 +531,10 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                     accepted_from_rucio = false;
                     accept_kind = "verified";
                     retry = false;
-                    if (fallback.status == OpenVerifyRucioLookupResult::Ok) {
-                        RecordCmsdAfterRucioExhaust(m_metrics, hostStr, portVal, rucio_host_index);
-                    }
                     // Leader and followers both read the DS from cache after put.
-                    if (direct_same_path) {
-                        const auto after = m_cache.Get(key);
-                        MaybeRewriteRedirectToFinalServer(error, true, after.final_host, after.final_port);
-                    }
+                    const auto after = m_cache.Get(key);
+                    noteCmsdServer(after.final_host, after.final_port);
+                    MaybeRewriteRedirectToFinalServer(error, direct_same_path, after.final_host, after.final_port);
                 } else if (IsQueueCapacityReject(verify_result)) {
                     // Global FIFO congestion: do not tried= / EWMA this site. Pass through
                     // the current cmsd redirect. Not a verified accept.
@@ -565,9 +557,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 accepted = true;
                 accepted_from_rucio = false;
                 accept_kind = "cache";
-                if (fallback.status == OpenVerifyRucioLookupResult::Ok) {
-                    RecordCmsdAfterRucioExhaust(m_metrics, hostStr, portVal, rucio_host_index);
-                }
+                noteCmsdServer(cached.final_host, cached.final_port);
                 MaybeRewriteRedirectToFinalServer(error, direct_same_path, cached.final_host, cached.final_port);
                 retry = false;
                 break;

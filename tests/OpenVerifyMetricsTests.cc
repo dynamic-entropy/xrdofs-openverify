@@ -167,8 +167,21 @@ void Test_UnverifiedPassthroughIsNotAnAccept() {
 
     metrics.RecordRucioGeo(OpenVerifyGeoLevel::Continent);
     metrics.RecordRucioGeo(OpenVerifyGeoLevel::NotRanked);
+    metrics.RecordRequest(OpenVerifyRequest::Stat, OpenVerifyRequestResult::Redirect, "/store/user/a/b");
+    metrics.RecordRequest(OpenVerifyRequest::Stat, OpenVerifyRequestResult::Redirect, "/store/user/c");
+    metrics.RecordRequest(OpenVerifyRequest::OpenWrite, OpenVerifyRequestResult::Error, "/store/username");
+    metrics.RecordRucioCmsdCompare("same_domain");
 
     const std::string body = Exposition(metrics);
+    const std::string requests = "xrootd_openverify_requests_total{request=";
+    Expect(SampleValue(body, requests + "\"stat\",result=\"redirect\",namespace=\"/store/user\"") == 2,
+           "requests are counted by type, result and namespace");
+    Expect(SampleValue(body, requests + "\"open_write\",result=\"error\",namespace=\"other\"") == 1,
+           "namespace matches whole path components");
+    Expect(!HasSample(body, requests + "\"locate\""), "no series before the first request");
+    Expect(SampleValue(body, "xrootd_openverify_rucio_cmsd_compare_total{result=\"same_domain\"") == 1 &&
+               HasSample(body, "xrootd_openverify_rucio_cmsd_compare_total{result=\"overlap\""),
+           "server comparison");
     Expect(SampleValue(body, "xrootd_openverify_rucio_geo_total{level=\"continent\"") == 1, "geo level is counted");
     Expect(SampleValue(body, "xrootd_openverify_rucio_geo_total{level=\"unknown\"") == 0,
            "no geo sample for other selectors");

@@ -1,10 +1,13 @@
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
 
+#include "OpenVerifyUrl.hh"
 #include "XrdCl/XrdClDefaultEnv.hh"
 #include "XrdOfsOpenVerify.hh"
+#include "XrdOuc/XrdOucTList.hh"
 
 namespace {
 
@@ -21,6 +24,21 @@ bool OpenVerifyDirectServerEnabled() {
 }  // namespace
 
 OpenVerifyFileSystem* ofs = nullptr;
+
+int RecordOpenVerifyRequest(OpenVerifyMetrics& metrics, OpenVerifyRequest request, const char* path, int rc,
+                            XrdOucErrInfo& error) {
+    auto result = OpenVerifyRequestResult::Ok;
+    if (rc > 0) {
+        result = OpenVerifyRequestResult::Stall;
+    } else if (rc == SFS_REDIRECT) {
+        result = OpenVerifyRequestResult::Redirect;
+    } else if (rc == SFS_ERROR) {
+        const int ecode = error.getErrInfo();
+        result = ecode == ENOENT || ecode == -ENOENT ? OpenVerifyRequestResult::Enoent : OpenVerifyRequestResult::Error;
+    }
+    metrics.RecordRequest(request, result, OpenVerifyUrl::CmsLfnFromPath(path ? path : ""));
+    return rc;
+}
 
 void OpenVerifyFileSystem::Configure() {
     const char* cert = std::getenv("XRD_OPENVERIFY_CERT");
@@ -98,9 +116,17 @@ OpenVerifyFileSystem::OpenVerifyFileSystem(XrdSfsFileSystem* nativeFS, XrdSysLog
     m_cache.StartExpiryThread();
 }
 
-XrdSfsDirectory* OpenVerifyFileSystem::newDir(char* user, int monid) { return m_next_sfs->newDir(user, monid); }
+XrdSfsDirectory* OpenVerifyFileSystem::newDir(char* user, int monid) {
+    return Wrap(std::unique_ptr<XrdSfsDirectory>(m_next_sfs->newDir(user, monid)));
+}
 
-XrdSfsDirectory* OpenVerifyFileSystem::newDir(XrdOucErrInfo& einfo) { return m_next_sfs->newDir(einfo); }
+XrdSfsDirectory* OpenVerifyFileSystem::newDir(XrdOucErrInfo& einfo) {
+    return Wrap(std::unique_ptr<XrdSfsDirectory>(m_next_sfs->newDir(einfo)));
+}
+
+XrdSfsDirectory* OpenVerifyFileSystem::Wrap(std::unique_ptr<XrdSfsDirectory> dir) {
+    return dir ? new OpenVerifyDirectory(std::move(dir), m_metrics) : nullptr;
+}
 
 XrdSfsFile* OpenVerifyFileSystem::Wrap(std::unique_ptr<XrdSfsFile> f) {
     if (!f) return nullptr;
@@ -131,12 +157,15 @@ XrdSfsFile* OpenVerifyFileSystem::newFile(XrdOucErrInfo& einfo) {
 
 int OpenVerifyFileSystem::chksum(csFunc Func, const char* csName, const char* path, XrdOucErrInfo& eInfo,
                                  const XrdSecEntity* client, const char* opaque) {
-    return m_next_sfs->chksum(Func, csName, path, eInfo, client, opaque);
+    const int rc = m_next_sfs->chksum(Func, csName, path, eInfo, client, opaque);
+    // csSize only asks for the length of a checksum type.
+    return Func == csSize ? rc : Count(OpenVerifyRequest::Checksum, path, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::chmod(const char* path, XrdSfsMode mode, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                 const char* opaque) {
-    return m_next_sfs->chmod(path, mode, eInfo, client, opaque);
+    const int rc = m_next_sfs->chmod(path, mode, eInfo, client, opaque);
+    return Count(OpenVerifyRequest::Modify, path, rc, eInfo);
 }
 
 void OpenVerifyFileSystem::Connect(const XrdSecEntity* client) { m_next_sfs->Connect(client); }
@@ -147,19 +176,35 @@ void OpenVerifyFileSystem::EnvInfo(XrdOucEnv* envP) { m_next_sfs->EnvInfo(envP);
 
 int OpenVerifyFileSystem::exists(const char* path, XrdSfsFileExistence& eFlag, XrdOucErrInfo& eInfo,
                                  const XrdSecEntity* client, const char* opaque) {
-    return m_next_sfs->exists(path, eFlag, eInfo, client, opaque);
+    const int rc = m_next_sfs->exists(path, eFlag, eInfo, client, opaque);
+    return Count(OpenVerifyRequest::Stat, path, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::FAttr(XrdSfsFACtl* faReq, XrdOucErrInfo& eInfo, const XrdSecEntity* client) {
-    return m_next_sfs->FAttr(faReq, eInfo, client);
+    const int rc = m_next_sfs->FAttr(faReq, eInfo, client);
+    // XRootD passes no request at startup, to ask if xattrs are supported. The path is in
+    // XrdSfsFAttr.hh, which xrootd-devel does not install, so the namespace is "other".
+    return faReq ? Count(OpenVerifyRequest::Xattr, nullptr, rc, eInfo) : rc;
 }
 
 int OpenVerifyFileSystem::FSctl(const int cmd, XrdSfsFSctl& args, XrdOucErrInfo& eInfo, const XrdSecEntity* client) {
-    return m_next_sfs->FSctl(cmd, args, eInfo, client);
+    const int rc = m_next_sfs->FSctl(cmd, args, eInfo, client);
+    return Count(OpenVerifyRequest::Plugin, nullptr, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::fsctl(const int cmd, const char* args, XrdOucErrInfo& eInfo, const XrdSecEntity* client) {
-    return m_next_sfs->fsctl(cmd, args, eInfo, client);
+    const int rc = m_next_sfs->fsctl(cmd, args, eInfo, client);
+    switch (cmd & SFS_FSCTL_CMD) {
+        case SFS_FSCTL_LOCATE:
+            return Count(OpenVerifyRequest::Locate, args, rc, eInfo);
+        case SFS_FSCTL_STATFS:
+        case SFS_FSCTL_STATLS:
+            return Count(OpenVerifyRequest::Statfs, args, rc, eInfo);
+        case SFS_FSCTL_STATXA:
+            return Count(OpenVerifyRequest::Xattr, args, rc, eInfo);
+        default:
+            return rc;  // SFS_FSCTL_STATCC reads local state
+    }
 }
 
 int OpenVerifyFileSystem::getChkPSize() { return m_next_sfs->getChkPSize(); }
@@ -175,40 +220,48 @@ int OpenVerifyFileSystem::gpFile(gpfFunc& gpAct, XrdSfsGPFile& gpReq, XrdOucErrI
 
 int OpenVerifyFileSystem::mkdir(const char* path, XrdSfsMode mode, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                 const char* opaque) {
-    return m_next_sfs->mkdir(path, mode, eInfo, client, opaque);
+    const int rc = m_next_sfs->mkdir(path, mode, eInfo, client, opaque);
+    return Count(OpenVerifyRequest::Modify, path, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::prepare(XrdSfsPrep& pargs, XrdOucErrInfo& eInfo, const XrdSecEntity* client) {
-    return m_next_sfs->prepare(pargs, eInfo, client);
+    const int rc = m_next_sfs->prepare(pargs, eInfo, client);
+    return Count(OpenVerifyRequest::Prepare, pargs.paths ? pargs.paths->text : nullptr, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::rem(const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client, const char* opaque) {
-    return m_next_sfs->rem(path, eInfo, client, opaque);
+    const int rc = m_next_sfs->rem(path, eInfo, client, opaque);
+    return Count(OpenVerifyRequest::Modify, path, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::remdir(const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                  const char* opaque) {
-    return m_next_sfs->remdir(path, eInfo, client, opaque);
+    const int rc = m_next_sfs->remdir(path, eInfo, client, opaque);
+    return Count(OpenVerifyRequest::Modify, path, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::rename(const char* oPath, const char* nPath, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                  const char* opaqueO, const char* opaqueN) {
-    return m_next_sfs->rename(oPath, nPath, eInfo, client, opaqueO, opaqueN);
+    const int rc = m_next_sfs->rename(oPath, nPath, eInfo, client, opaqueO, opaqueN);
+    return Count(OpenVerifyRequest::Modify, oPath, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::stat(const char* Name, struct stat* buf, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                const char* opaque) {
-    return m_next_sfs->stat(Name, buf, eInfo, client, opaque);
+    const int rc = m_next_sfs->stat(Name, buf, eInfo, client, opaque);
+    return Count(OpenVerifyRequest::Stat, Name, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::stat(const char* path, mode_t& mode, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                const char* opaque) {
-    return m_next_sfs->stat(path, mode, eInfo, client, opaque);
+    const int rc = m_next_sfs->stat(path, mode, eInfo, client, opaque);
+    return Count(OpenVerifyRequest::Stat, path, rc, eInfo);
 }
 
 int OpenVerifyFileSystem::truncate(const char* path, XrdSfsFileOffset fsize, XrdOucErrInfo& eInfo,
                                    const XrdSecEntity* client, const char* opaque) {
-    return m_next_sfs->truncate(path, fsize, eInfo, client, opaque);
+    const int rc = m_next_sfs->truncate(path, fsize, eInfo, client, opaque);
+    return Count(OpenVerifyRequest::Modify, path, rc, eInfo);
 }
 
 XrdVERSIONINFO(XrdSfsGetFileSystem2, OpenVerifyFileSystem);

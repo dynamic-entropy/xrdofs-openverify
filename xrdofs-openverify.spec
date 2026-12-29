@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.16
+Version:        0.5.17
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,11 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.17-1
+- Count requests other than read opens in requests_total, by type, result and namespace.
+- Record the data server behind each cmsd recovery in the audit and the trace.
+- Compare that data server with the Rucio hosts in rucio_cmsd_compare_total, not the regional redirector.
+
 * Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.16-1
 - XRD_OPENVERIFY_RUCIO_SELECT=geoip tries sites in the client's country first, then its continent, then the rest.
 - Count the distance to the accepted Rucio site in rucio_geo_total.

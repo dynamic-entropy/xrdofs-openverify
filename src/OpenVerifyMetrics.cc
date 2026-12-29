@@ -368,23 +368,48 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
         body << "xrootd_openverify_rucio_geo_total{level=\"" << OpenVerifyGeoLevelLabel(level) << "\"" << lbl << "} "
              << m_rucio_geo[static_cast<size_t>(level)].load(std::memory_order_relaxed) << "\n";
     }
-    body << "# HELP xrootd_openverify_rucio_exhausted_recovered_total Rucio PFN list exhausted then cmsd openverify accepted.\n"
+    body << "# HELP xrootd_openverify_rucio_exhausted_recovered_total Rucio PFN list exhausted then cmsd openverify "
+            "accepted.\n"
             "# TYPE xrootd_openverify_rucio_exhausted_recovered_total counter\n"
             "xrootd_openverify_rucio_exhausted_recovered_total"
          << (m_instance_label.empty() ? std::string() : ("{xrootd_instance=\"" + m_instance_label + "\"}")) << " "
-         << m_rucio_exhausted_recovered.load(std::memory_order_relaxed) << "\n"
-            "# HELP xrootd_openverify_rucio_cmsd_compare_total After Rucio exhaust, cmsd accept vs Rucio PFN host list.\n"
-            "# TYPE xrootd_openverify_rucio_cmsd_compare_total counter\n"
-            "xrootd_openverify_rucio_cmsd_compare_total{result=\"overlap\""
-         << lbl << "} " << m_rucio_cmsd_compare_overlap.load(std::memory_order_relaxed) << "\n"
-            "xrootd_openverify_rucio_cmsd_compare_total{result=\"catalog_disagree\""
-         << lbl << "} " << m_rucio_cmsd_compare_catalog_disagree.load(std::memory_order_relaxed) << "\n"
-            "# HELP xrootd_openverify_opens_total Plugin open() calls that entered OpenVerify "
+         << m_rucio_exhausted_recovered.load(std::memory_order_relaxed)
+         << "\n"
+            "# HELP xrootd_openverify_rucio_cmsd_compare_total After Rucio exhaust, data server behind the cmsd accept "
+            "vs "
+            "Rucio PFN hosts.\n"
+            "# TYPE xrootd_openverify_rucio_cmsd_compare_total counter\n";
+    for (size_t i = 0; i < std::size(kCompareResults); ++i) {
+        body << "xrootd_openverify_rucio_cmsd_compare_total{result=\"" << kCompareResults[i] << "\"" << lbl << "} "
+             << m_rucio_cmsd_compare[i].load(std::memory_order_relaxed) << "\n";
+    }
+    body << "# HELP xrootd_openverify_requests_total Requests other than read opens, forwarded to XRootD. "
+            "Series appear after the first request.\n"
+            "# TYPE xrootd_openverify_requests_total counter\n";
+    {
+        static constexpr const char* kRequests[] = {"stat",  "locate",  "dirlist", "checksum", "statfs",
+                                                    "xattr", "prepare", "plugin",  "modify",   "open_write"};
+        static constexpr const char* kResults[] = {"redirect", "stall", "ok", "enoent", "error"};
+        static_assert(std::size(kRequests) == static_cast<size_t>(OpenVerifyRequest::Count));
+        static_assert(std::size(kResults) == static_cast<size_t>(OpenVerifyRequestResult::Count));
+        for (size_t q = 0; q < std::size(kRequests); ++q) {
+            for (size_t r = 0; r < std::size(kResults); ++r) {
+                for (size_t n = 0; n < std::size(kNamespaces); ++n) {
+                    const auto count = m_requests[q][r][n].load(std::memory_order_relaxed);
+                    if (!count) continue;
+                    body << "xrootd_openverify_requests_total{request=\"" << kRequests[q] << "\",result=\""
+                         << kResults[r] << "\",namespace=\"" << kNamespaces[n] << "\"" << lbl << "} " << count << "\n";
+                }
+            }
+        }
+    }
+    body << "# HELP xrootd_openverify_opens_total Plugin open() calls that entered OpenVerify "
             "(excludes write/create bypass).\n"
             "# TYPE xrootd_openverify_opens_total counter\n"
             "xrootd_openverify_opens_total"
          << (m_instance_label.empty() ? std::string() : ("{xrootd_instance=\"" + m_instance_label + "\"}")) << " "
-         << m_opens.load(std::memory_order_relaxed) << "\n"
+         << m_opens.load(std::memory_order_relaxed)
+         << "\n"
             "# HELP xrootd_openverify_open_outcome_total Terminal outcome of each OpenVerify open(). "
             "One sample per opens_total. rucio_*/cmsd_* verified and cache passed a check; "
             "unverified is queue, cleartext, or unparsed pass-through.\n"
@@ -1037,14 +1062,8 @@ void OpenVerifyMetrics::RecordRouting(OpenVerifyRucioLookupResult reason, bool d
     if (r >= std::size(kFallbackReasons)) return;
     const bool direct = std::strcmp(terminal.source, "rucio") == 0;
     if (terminal.record_accept && (direct || std::strcmp(terminal.source, "cmsd") == 0)) {
-        const std::string_view path(lfn);
-        size_t n = 0;
-        for (; n + 1 < std::size(kNamespaces); ++n) {
-            const std::string_view prefix(kNamespaces[n]);
-            if (path.starts_with(prefix) && (path.size() == prefix.size() || path[prefix.size()] == '/')) break;
-        }
         const int route = direct ? 0 : (reason == OpenVerifyRucioLookupResult::Skipped ? 2 : 1);
-        m_checked[davs][route][n].fetch_add(1, std::memory_order_relaxed);
+        m_checked[davs][route][NamespaceIndex(lfn)].fetch_add(1, std::memory_order_relaxed);
     }
     if (direct) {
         NoteUpdate();
@@ -1119,11 +1138,26 @@ void OpenVerifyMetrics::RecordRucioExhaustedRecovered() {
 }
 
 void OpenVerifyMetrics::RecordRucioCmsdCompare(const std::string& result) {
-    if (result == "overlap") {
-        m_rucio_cmsd_compare_overlap.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        m_rucio_cmsd_compare_catalog_disagree.fetch_add(1, std::memory_order_relaxed);
+    size_t i = 0;
+    while (i + 1 < std::size(kCompareResults) && result != kCompareResults[i]) ++i;
+    m_rucio_cmsd_compare[i].fetch_add(1, std::memory_order_relaxed);
+    NoteUpdate();
+}
+
+size_t OpenVerifyMetrics::NamespaceIndex(const std::string& lfn) {
+    const std::string_view path(lfn);
+    size_t n = 0;
+    for (; n + 1 < std::size(kNamespaces); ++n) {
+        const std::string_view prefix(kNamespaces[n]);
+        if (path.starts_with(prefix) && (path.size() == prefix.size() || path[prefix.size()] == '/')) break;
     }
+    return n;
+}
+
+void OpenVerifyMetrics::RecordRequest(OpenVerifyRequest request, OpenVerifyRequestResult result,
+                                      const std::string& lfn) {
+    m_requests[static_cast<int>(request)][static_cast<int>(result)][NamespaceIndex(lfn)].fetch_add(
+        1, std::memory_order_relaxed);
     NoteUpdate();
 }
 

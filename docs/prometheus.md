@@ -20,7 +20,7 @@ existing dashboard without that variable leaves `${DS_PROMETHEUS}` as a literal 
 
 For **CMSD retirement readiness**, select the canary scrape target and XRootD
 instance. The protocol filter applies to routing panels. Prefix, audit and retry
-panels cover all protocols. The retry row requires 0.5.13 or later. Recovery trace coverage requires 0.5.14. The two headline percentages divide checked
+panels cover all protocols. The retry row requires 0.5.13 or later. Recovery trace coverage requires 0.5.14. The last row, on other requests and rescuing servers, requires 0.5.17. The two headline percentages divide checked
 accepts after a lookup between Rucio and CMSD. Review intentional skips,
 SAM bypasses and unsuccessful attempts separately before retiring CMSD.
 The 7-day and 30-day values use available samples ending at the selected
@@ -163,7 +163,8 @@ name ending in `_Tape`) before try-order. PFN try-order is selected by
 | `rucio_geo_total` | `level=country\|continent\|world\|unknown` | Distance from the client to the accepted Rucio site. Only with `XRD_OPENVERIFY_RUCIO_SELECT=geoip`. `unknown` = the client IP is not in the database |
 | `rucio_exhausted_total` | (instance) | Lookup `ok` but no PFN accepted (verify/cache/quarantine/`tried=`); fall through to cmsd |
 | `rucio_exhausted_recovered_total` | (instance) | Subset of exhaust where **cmsd openverify then accepted** (Rucio failed, cmsd saved the open) |
-| `rucio_cmsd_compare_total` | `result=overlap\|catalog_disagree` | Split of recovered by hostname vs Rucio list (sum = recovered). `overlap` = probe/ordering problem; `catalog_disagree` = cmsd named a host Rucio did not list. Charted on the cmsd path row. |
+| `rucio_cmsd_compare_total` | `result=overlap\|same_domain\|catalog_disagree\|unknown` | Data server behind the cmsd accept vs the Rucio hosts (sum = recovered). `overlap` = Rucio listed that server; `same_domain` = Rucio listed another host of its domain, usually the gateway of the same site, but sites can share a domain (`in2p3.fr`); `catalog_disagree` = no listed host in that domain; `unknown` = no name to compare, for example an IP address. Before 0.5.17 this compared the regional redirector that cmsd names, so nearly every sample was `catalog_disagree`. |
+| `requests_total` | `request=stat\|locate\|dirlist\|checksum\|statfs\|xattr\|prepare\|plugin\|modify\|open_write`, `result=redirect\|stall\|ok\|enoent\|error`, `namespace` | Requests other than read opens. The plugin forwards them to XRootD. On a redirector cmsd answers them, except `dirlist`, which XRootD reads from the local disk unless `ofs.dirlist remote` is set. `modify` = chmod, mkdir, mv, rm, rmdir, truncate. `xattr` and `plugin` mostly report namespace `other`. `enoent` may become a static redirect (transit). A client that is told to wait asks again, so count `stall` separately. Series appear after the first request (0.5.17+) |
 | `rucio_curl_tcp_total` | `result=reused\|new` | After each Rucio HTTP transfer: `CURLINFO_NUM_CONNECTS==0` (TCP reuse) vs new connect |
 | `rucio_curl_handle_total` | `result=reused\|new` | Easy handle from idle pool vs freshly `curl_easy_init` (pool growth) |
 | `rucio_curl_pool_handles` | (instance) | Current easy handles in the pool (warm min … max) |
@@ -196,9 +197,7 @@ rate(xrootd_openverify_rucio_curl_pool_shrinks_total[5m])
 
 Primary fallthrough success signal: `recovered / exhausted` (how often cmsd
 openverify succeeds after every Rucio PFN failed). Soft-fail→cmsd is **not**
-included (Rucio never produced a tryable list). Diagnostic logs
-`openverify cmsd after rucio exhaust: …` still split recovered into
-`overlap` vs `catalog_disagree`.
+included (Rucio never produced a tryable list).
 
 When Rucio is enabled, cmsd + static-fallback accepts should satisfy:
 

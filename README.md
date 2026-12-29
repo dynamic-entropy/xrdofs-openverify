@@ -186,7 +186,8 @@ deduplicate on `lfn` within the chosen time window.
 
 The JSON line contains Unix `timestamp_ms`, normalized `lfn` without query or
 fragment, `protocol` (`root` or `davs`), `reason`, `cmsd_host` before any
-direct-server rewrite, `cmsd_attempts` and `disposition` (`verified` or `cache`).
+direct-server rewrite, `data_server` (where the probe behind `cmsd_host` ended,
+empty if unknown), `cmsd_attempts` and `disposition` (`verified` or `cache`).
 `rucio_http_status` is the list response code or zero if none was received.
 `rucio_cache_hit` means the list evidence came from cache. It is independent
 of the positive verification cache. `lookup_us` covers the list call and

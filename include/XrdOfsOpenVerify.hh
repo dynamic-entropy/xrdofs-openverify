@@ -18,6 +18,30 @@
 #include "XrdSfs/XrdSfsInterface.hh"
 #include "XrdVersion.hh"
 
+// Counts one request that the wrapped OFS answered. Returns rc.
+int RecordOpenVerifyRequest(OpenVerifyMetrics& metrics, OpenVerifyRequest request, const char* path, int rc,
+                            XrdOucErrInfo& error);
+
+// Counts directory listings. Everything else goes to the wrapped directory.
+class OpenVerifyDirectory : public XrdSfsDirectory {
+   public:
+    OpenVerifyDirectory(std::unique_ptr<XrdSfsDirectory> dir, OpenVerifyMetrics& metrics)
+        : XrdSfsDirectory(*dir), m_wrapped(std::move(dir)), m_metrics(metrics) {}
+
+    int open(const char* path, const XrdSecEntity* client = 0, const char* opaque = 0) override {
+        const int rc = m_wrapped->open(path, client, opaque);
+        return RecordOpenVerifyRequest(m_metrics, OpenVerifyRequest::Dirlist, path, rc, error);
+    }
+    const char* nextEntry() override { return m_wrapped->nextEntry(); }
+    int close() override { return m_wrapped->close(); }
+    const char* FName() override { return m_wrapped->FName(); }
+    int autoStat(struct stat* buf) override { return m_wrapped->autoStat(buf); }
+
+   private:
+    std::unique_ptr<XrdSfsDirectory> m_wrapped;
+    OpenVerifyMetrics& m_metrics;
+};
+
 class OpenVerifyFileSystem : public XrdSfsFileSystem {
    public:
     XrdSfsDirectory* newDir(char* user = 0, int monid = 0) override;
@@ -106,6 +130,10 @@ class OpenVerifyFileSystem : public XrdSfsFileSystem {
    private:
     void Configure();
     XrdSfsFile* Wrap(std::unique_ptr<XrdSfsFile> f);
+    XrdSfsDirectory* Wrap(std::unique_ptr<XrdSfsDirectory> dir);
+    int Count(OpenVerifyRequest request, const char* path, int rc, XrdOucErrInfo& error) {
+        return RecordOpenVerifyRequest(m_metrics, request, path, rc, error);
+    }
 };
 
 class OpenVerifyFile : public XrdSfsFile {
