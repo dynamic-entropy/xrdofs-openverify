@@ -14,18 +14,19 @@ existing dashboard without that variable leaves `${DS_PROMETHEUS}` as a literal 
 
 | File | Audience |
 |------|----------|
-| [`docs/grafana/openverify-developer.json`](grafana/openverify-developer.json) | Plugin internals: cache, single-flight, queue, delay histogram |
-| [`docs/grafana/openverify-cms-ops.json`](grafana/openverify-cms-ops.json) | CMS ops: **query funnel** (demand → Rucio vs cmsd vs transit), then Rucio path and cmsd path in order |
-| [`docs/grafana/openverify-cmsd-readiness.json`](grafana/openverify-cmsd-readiness.json) | CMSD retirement readiness (0.5.12+), including dependency trends, fallback outcomes, skipped prefixes and audit writes |
+| [`docs/grafana/openverify-developer.json`](grafana/openverify-developer.json) | Plugin internals: result cache, check queue, timing, Rucio connections |
+| [`docs/grafana/openverify-cms-ops.json`](grafana/openverify-cms-ops.json) | CMS ops: where each open was sent, whether that was checked, and which sites fail |
+| [`docs/grafana/openverify-cmsd-readiness.json`](grafana/openverify-cmsd-readiness.json) | CMSD retirement readiness (0.5.20+): dependency and its trend, why cmsd was asked, requests other than read opens, bypassed paths and audit writes |
 
-For **CMSD retirement readiness**, select the canary scrape target and XRootD
-instance. The protocol filter applies to routing panels. Prefix, audit and retry
-panels cover all protocols. The retry row requires 0.5.13 or later. Recovery trace coverage requires 0.5.14. The last row, on other requests and rescuing servers, requires 0.5.17. The two headline percentages divide checked
-accepts after a lookup between Rucio and CMSD. Review intentional skips,
-SAM bypasses and unsuccessful attempts separately before retiring CMSD.
-The 7-day and 30-day values use available samples ending at the selected
-end time, so check how long the new metrics have been collected. Use the
-private audit for individual LFNs and distinct file counts.
+For **CMSD retirement readiness**, select the scrape target and XRootD instance.
+The protocol filter applies to the routing panels. The rows on other requests,
+bypassed paths and audit files cover all protocols. CMSD dependency is the share
+of redirects after a Rucio lookup that came from cmsd, whether they were checked
+or not. It needs `unverified_total` (0.5.20+). Ranges that start before 0.5.20
+was installed show a share that is too low, because older versions did not
+export the unchecked redirects. Look at ignored paths, SAM bypasses and other
+requests separately before retiring CMSD. Use the private audit for individual
+LFNs and distinct file counts.
 
 **CMS ops variables** (top of dashboard):
 
@@ -34,17 +35,19 @@ private audit for individual LFNs and distinct file counts.
 | Datasource | Prometheus (`$datasource`) |
 | Redirector | Which `xrootd_instance` daemon(s). **All** aggregates every scraped deployment: rates and counts are summed, ratios and percentiles are volume-weighted, site health is one row per site (worst score; quarantined if any redirector has it). |
 | Rate interval | Bin for `rate()` panels (`auto`, `1m`, `5m`, `1h`, …) |
-| Site | Multi-select `host` from probe/failure/`host_busy` series. All host-labeled panels honor this (1b, probe errors, site health, inflight busy). |
+| Site | Multi-select `host` from probe/failure/`host_busy` series. Applies to the panels in rows 3 and 4 that show sites. |
 | Error reason | Multi-select `reason` (scoped to selected sites) |
-| Delay outcome | Filter redirect-delay heatmap and p50/p95/p99 by outcome |
 
-Sections (read top to bottom):
+Sections:
 
-- **1. Query funnel** — Rucio lookups, checked Rucio/cmsd accepts, unverified pass-through, stalls; each `open()` outcome (`opens_total` matches the stack) vs why Rucio did not accept
-- **1b. Selected site** — probe rate to the Site picker host(s): Rucio vs cmsd, success vs failure (needs `verify_probes_total`, 0.5.6+)
-- **2. Rucio path** — `list_replicas` decision, skip prefix, replica accept/exhaust, probe errors
-- **3. cmsd path** — stalls, hop accept, retry exhaust, recover-after-Rucio-exhaust, probe errors
-- **4–7** — plugin internals, curl pool, site health, avoidance (most collapsed)
+- **1. What happened to each open** — share of Rucio, share of redirects that were checked, outcome of each open, why an open went to cmsd, why a redirect was not checked, HTTP compared with `root`
+- **2. Choice of copy** — which Rucio copy or cmsd destination was accepted, distance to the client, Rucio lookup time
+- **3. Checks by site** — checks and failures by site, route, protocol and reason
+- **4. Site health** — quarantine, fail-safe, health scores, skipped destinations
+
+Rates of opens leave out cmsd stalls, because a waiting client opens the file
+again every few seconds. Stalls have their own panel. The **Delay outcome**
+filter is on the developer dashboard.
 
 New series appear after deploying a build that includes latency / avoid / site
 export, and after at least one redirect has been handled (site gauges appear
@@ -84,7 +87,7 @@ once a host has a verify outcome recorded).
 **Appear after first event:**
 
 - `xrootd_openverify_verify_failures_total` — first verify failure (**includes per-site timeouts**)
-- `xrootd_openverify_verify_probes_total` — first `open_verify` against a host (`source`,`host`,`port`,`result=success\|failure`)
+- `xrootd_openverify_verify_probes_total` — first `open_verify` against a host (`source`,`host`,`port`,`protocol`,`result=success\|failure`)
 - `xrootd_openverify_host_busy_total` — first per-host inflight-cap reject (`host`, `port`)
 - `xrootd_openverify_rucio_skipped_total` — first ignore-prefix skip (`reason` = matched prefix)
 - `xrootd_openverify_site_*` — first per-site verify success/failure
@@ -110,8 +113,8 @@ Same meanings as before:
 | `queue_admissions_total` | `result` | Inflight queue gate (`admitted` \| `queue_full` \| `queue_timeout` \| `host_busy` \| `cmsd_limit`, 0.5.18+) |
 | `host_busy_total` | `host`,`port` | Leader rejected: this host already held 50% of `MAX_INFLIGHT` |
 | `singleflight_requests_total` | `role` | Leader runs verify; follower waits |
-| `verify_failures_total` | `source`,`host`,`port`,`reason` | Failed verifies by locate path (`rucio`\|`cmsd`) and target |
-| `verify_probes_total` | `source`,`host`,`port`,`result` | Actual `open_verify` runs (`success`\|`failure`). Cache hits are not probes. Use this for per-site query rate. |
+| `verify_failures_total` | `source`,`host`,`port`,`protocol`,`reason` | Failed verifies by locate path (`rucio`\|`cmsd`) and target |
+| `verify_probes_total` | `source`,`host`,`port`,`protocol`,`result` | Actual `open_verify` runs (`success`\|`failure`). Cache hits are not probes. Use this for per-site query rate. `protocol` is `root` or `davs` (0.5.20+, also on `verify_failures_total`) |
 
 `reason` includes `operation_expired`, `socket_timeout`, `auth_failed`,
 `permission_denied`, `redirect_limit`, … (see `ClassifyXrdClStatus`).
@@ -149,7 +152,7 @@ Tape PFNs are excluded from the candidate list (`type=TAPE` or RSE
 name ending in `_Tape`) before try-order. PFN try-order is selected by
 `XRD_OPENVERIFY_RUCIO_SELECT` (`rucio` default = Rucio `sort=geoip` order; `random`; `priority`; `geoip` = client's country, continent, then the rest)
 — subsequent PFNs are tried only after the current verify fails. See the
-**Rucio-first locate** row on
+**Choice of copy** row on
 [`openverify-cms-ops.json`](grafana/openverify-cms-ops.json).
 
 | Metric | Labels | Meaning |
@@ -164,7 +167,7 @@ name ending in `_Tape`) before try-order. PFN try-order is selected by
 | `rucio_exhausted_total` | (instance) | Lookup `ok` but no PFN accepted (verify/cache/quarantine/`tried=`); fall through to cmsd. From 0.5.17 opens that end in a cmsd stall do not count, because the client opens the file again every few seconds and each repeat counted. `cmsd_fallback_total{reason="exhausted",outcome="stall"}` has them. The recovery ratio is higher than before for the same reason |
 | `rucio_exhausted_recovered_total` | (instance) | Subset of exhaust where **cmsd openverify then accepted** (Rucio failed, cmsd saved the open) |
 | `rucio_cmsd_compare_total` | `result=overlap\|same_domain\|catalog_disagree\|unknown` | Data server behind the cmsd accept vs the Rucio hosts (sum = recovered). `overlap` = Rucio listed that server; `same_domain` = Rucio listed another host of its domain, usually the gateway of the same site, but sites can share a domain (`in2p3.fr`); `catalog_disagree` = no listed host in that domain; `unknown` = no name to compare, for example an IP address. Before 0.5.17 this compared the regional redirector that cmsd names, so nearly every sample was `catalog_disagree`. |
-| `requests_total` | `request=stat\|locate\|dirlist\|checksum\|statfs\|xattr\|prepare\|plugin\|modify\|open_write`, `result=redirect\|stall\|ok\|enoent\|error`, `namespace` | Requests other than read opens. The plugin forwards them to XRootD, except `stat` from HTTP clients (`HEAD`, `PROPFIND`), which it redirects to a checked Rucio copy if there is one (0.5.19+). On a redirector cmsd answers them, except `dirlist`, which XRootD reads from the local disk unless `ofs.dirlist remote` is set. `modify` = chmod, mkdir, mv, rm, rmdir, truncate. `xattr` and `plugin` mostly report namespace `other`. `enoent` may become a static redirect (transit). A client that is told to wait asks again, so count `stall` separately. Series appear after the first request (0.5.17+) |
+| `requests_total` | `request=stat\|locate\|dirlist\|checksum\|statfs\|xattr\|prepare\|plugin\|modify\|open_write`, `result=rucio\|redirect\|stall\|ok\|enoent\|error`, `namespace` | Requests other than read opens. The plugin forwards them to XRootD, except `stat` from HTTP clients (`HEAD`, `PROPFIND`), which it redirects to a checked Rucio copy if there is one (`result=rucio`, 0.5.20+; 0.5.19 counted these as `redirect` and also in `rucio_lookups_total`). On a redirector cmsd answers them, except `dirlist`, which XRootD reads from the local disk unless `ofs.dirlist remote` is set. `modify` = chmod, mkdir, mv, rm, rmdir, truncate. `xattr` and `plugin` mostly report namespace `other`. `enoent` may become a static redirect (transit). A client that is told to wait asks again, so count `stall` separately. Series appear after the first request (0.5.17+) |
 | `rucio_curl_tcp_total` | `result=reused\|new` | After each Rucio HTTP transfer: `CURLINFO_NUM_CONNECTS==0` (TCP reuse) vs new connect |
 | `rucio_curl_handle_total` | `result=reused\|new` | Easy handle from idle pool vs freshly `curl_easy_init` (pool growth) |
 | `rucio_curl_pool_handles` | (instance) | Current easy handles in the pool (warm min … max) |
@@ -388,6 +391,7 @@ disabled lookups, writes, and `SKIP_PREFIX` passthroughs are outside this cohort
 | Counter | Labels | Counts |
 |---|---|---|
 | `checked_total` | `route`, `protocol`, `namespace` | Verified and positive-cache accepts. `rucio` is a direct candidate, `cmsd` follows a lookup, and `ignored` follows deliberate `RUCIO_IGNORE_PREFIX` bypass. |
+| `unverified_total` | `route`, `protocol`, `namespace` | Redirects sent without a successful check: queue rejections, `cmsd_limit`, cleartext bearer refusals, unparsed URLs, and the last cmsd redirect after all retries failed (0.5.20+). Same routes as `checked_total`. The two never count the same open. |
 | `cmsd_fallback_total` | `reason`, `protocol`, `outcome` | One terminal result per open that entered fallback, regardless of internal retries. |
 | `cmsd_recovered_total` | `reason`, `protocol`, `disposition` | The verified and cached subset of fallback. Never add this to the fallback total. |
 | `rucio_empty_total` | `cause`, `protocol` | Empty lists, including cached ones, for every terminal outcome. |
@@ -429,13 +433,19 @@ provides per-file evidence for sampled LFNs and optionally all exhausted recover
 
 ### Queries
 
-Percentage of checked accepts that needed CMSD after a Rucio lookup, excluding
-deliberate bypasses. A zero denominator means no traffic in that cohort.
-This measures routing dependency, not the predicted client failure rate.
+Percentage of redirects that needed CMSD after a Rucio lookup, without
+deliberate bypasses. Count unchecked redirects too: from 0.5.18 most cmsd
+redirects of a busy redirector are not checked, so `checked_total` alone gives a
+share that is far too low. This measures routing dependency, not the predicted
+client failure rate.
 
 ```promql
-100 * sum by (namespace, protocol) (rate(xrootd_openverify_checked_total{route="cmsd"}[1h]))
-  / sum by (namespace, protocol) (rate(xrootd_openverify_checked_total{route=~"rucio|cmsd"}[1h]))
+100 * (
+    sum by (namespace, protocol) (rate(xrootd_openverify_checked_total{route="cmsd"}[1h]))
+  + sum by (namespace, protocol) (rate(xrootd_openverify_unverified_total{route="cmsd"}[1h])))
+/ ((
+    sum by (namespace, protocol) (rate(xrootd_openverify_checked_total{route=~"rucio|cmsd"}[1h]))
+  + sum by (namespace, protocol) (rate(xrootd_openverify_unverified_total{route=~"rucio|cmsd"}[1h]))) > 0)
 ```
 
 CMSD recoveries by cause, including bypasses. Use `reason="empty"` to

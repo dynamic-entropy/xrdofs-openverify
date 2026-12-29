@@ -42,12 +42,6 @@
     },
     {
       "type": "panel",
-      "id": "heatmap",
-      "name": "Heatmap",
-      "version": ""
-    },
-    {
-      "type": "panel",
       "id": "row",
       "name": "Row",
       "version": ""
@@ -64,7 +58,8 @@
   "panels": [
     {
       "type": "row",
-      "title": "1. Query funnel — what happened to each open",
+      "id": 901,
+      "title": "1. What happened to each open",
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -77,15 +72,15 @@
     {
       "type": "stat",
       "id": 201,
-      "title": "1. Opens classified / s",
-      "description": "Every plugin open() that ran Rucio-first locate (sum of rucio_lookups_total). One count per open, including cmsd-stall retries of the same LFN. SKIP_PREFIX opens are not included; they never call Rucio.",
+      "title": "Opens / s",
+      "description": "Read opens, without the ones that cmsd told to wait. A waiting client opens the file again every few seconds.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
+        "w": 4,
         "x": 0,
         "y": 1
       },
@@ -95,59 +90,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(xrootd_openverify_rucio_lookups_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 202,
-      "title": "2. Rucio accepted / s",
-      "description": "Opens that finished on a Rucio replica after open_verify succeeded or a positive-cache hit. Queue congestion, cleartext refusal, and other unverified pass-throughs are Unverified pass-through, not this stat.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 1
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_location_source_total{source=\"rucio\",disposition=~\"verified|cache\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "sum (rate(xrootd_openverify_open_outcome_total{outcome!=\"stall\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
           "instant": true
@@ -180,16 +123,120 @@
     },
     {
       "type": "stat",
-      "id": 203,
-      "title": "3. cmsd accepted / s",
-      "description": "Opens that fell through to cmsd and then passed open_verify or a positive-cache hit. Smaller than Opens classified minus Rucio accepts: stalls, transit, skip, unverified pass-through, and cmsd errors are separate outcomes.",
+      "id": 207,
+      "title": "Rucio share",
+      "description": "Redirects to a Rucio copy as a share of all redirects to a Rucio or cmsd destination, checked or not. Transit, SKIP_PREFIX and errors are left out.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
+        "w": 4,
+        "x": 4,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum (rate(xrootd_openverify_location_source_total{source=\"rucio\",xrootd_instance=~\"$instance\"}[$rate_interval])) / ((sum (rate(xrootd_openverify_location_source_total{source=~\"rucio|cmsd\",xrootd_instance=~\"$instance\"}[$rate_interval])) + sum (rate(xrootd_openverify_retry_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval]))) > 0)",
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      }
+    },
+    {
+      "type": "stat",
+      "id": 208,
+      "title": "Checked share, Rucio",
+      "description": "Share of Rucio redirects that passed a check or the positive cache.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum (rate(xrootd_openverify_location_source_total{source=\"rucio\",disposition=~\"verified|cache\",xrootd_instance=~\"$instance\"}[$rate_interval])) / (sum (rate(xrootd_openverify_location_source_total{source=\"rucio\",xrootd_instance=~\"$instance\"}[$rate_interval])) > 0)",
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      }
+    },
+    {
+      "type": "stat",
+      "id": 209,
+      "title": "Checked share, cmsd",
+      "description": "Share of cmsd redirects that passed a check or the positive cache. The limit on cmsd checks (0.5.18+) keeps this low on a busy redirector.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
         "x": 12,
         "y": 1
       },
@@ -199,7 +246,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(xrootd_openverify_location_source_total{source=\"cmsd\",disposition=~\"verified|cache\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "sum (rate(xrootd_openverify_location_source_total{source=\"cmsd\",disposition=~\"verified|cache\",xrootd_instance=~\"$instance\"}[$rate_interval])) / ((sum (rate(xrootd_openverify_location_source_total{source=\"cmsd\",xrootd_instance=~\"$instance\"}[$rate_interval])) + sum (rate(xrootd_openverify_retry_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval]))) > 0)",
           "refId": "A",
           "editorMode": "code",
           "instant": true
@@ -207,116 +254,12 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ops",
+          "unit": "percentunit",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "orange",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 204,
-      "title": "4. Transit / s",
-      "description": "cmsd locate misses that XRootD sends to cms-xrd-transit (static ENOENT xrootd.redirect). Not verified, not a verify error. Always 0 before 0.5.15. Typical for files cmsd also cannot place.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 1
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_location_source_total{source=\"xrootd\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "purple",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 301,
-      "title": "Unverified pass-through / s",
-      "description": "Client was sent a Rucio or cmsd redirect that did not pass open_verify or the positive cache: queue timeout, queue full, cleartext bearer refusal, or an unparsed URL. Not counted in Rucio accepted or cmsd accepted.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 5
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_location_source_total{disposition=\"unverified\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "yellow",
+                "color": "green",
                 "value": null
               }
             ]
@@ -338,16 +281,16 @@
       "type": "stat",
       "id": 205,
       "title": "cmsd stalls / s",
-      "description": "cmsd returned SFS_STALL. The plugin returns wait to the client; the client's next open() is counted again in Opens classified. Stalls are one reason fall-through does not all become cmsd accepts.",
+      "description": "Opens that cmsd told to wait. The client opens the file again, so one file can count many times.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 5
+        "w": 4,
+        "x": 16,
+        "y": 1
       },
       "targets": [
         {
@@ -355,7 +298,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(xrootd_openverify_cmsd_stalls_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "sum (rate(xrootd_openverify_cmsd_stalls_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
           "instant": true
@@ -368,7 +311,7 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "yellow",
+                "color": "green",
                 "value": null
               }
             ]
@@ -388,18 +331,18 @@
     },
     {
       "type": "stat",
-      "id": 206,
-      "title": "Fell through to cmsd / s",
-      "description": "Rucio did not accept: skip + empty + auth/timeout/error + replica exhaust. These opens then hit cmsd (and maybe transit/stall).",
+      "id": 204,
+      "title": "Transit / s",
+      "description": "Files that cmsd did not find, which XRootD redirects to cms-xrd-transit. Not checked, and not an error. Always 0 before 0.5.15.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 5
+        "w": 4,
+        "x": 20,
+        "y": 1
       },
       "targets": [
         {
@@ -407,7 +350,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(rate(xrootd_openverify_rucio_lookups_total{result=~\"skipped|empty|auth_error|timeout|error\",xrootd_instance=~\"$instance\"}[$rate_interval]))) + (sum(rate(xrootd_openverify_rucio_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval])))",
+          "expr": "sum (rate(xrootd_openverify_location_source_total{source=\"xrootd\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
           "instant": true
@@ -416,58 +359,6 @@
       "fieldConfig": {
         "defaults": {
           "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 207,
-      "title": "Rucio share of accepts",
-      "description": "Checked Rucio accepts / (checked Rucio + checked cmsd accepts). Excludes transit, skip, stalls, and unverified pass-through.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 5
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_location_source_total{source=\"rucio\",disposition=~\"verified|cache\",xrootd_instance=~\"$instance\"}[$rate_interval])) / clamp_min(sum(rate(xrootd_openverify_location_source_total{source=~\"rucio|cmsd\",disposition=~\"verified|cache\",xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -493,8 +384,8 @@
     {
       "type": "timeseries",
       "id": 210,
-      "title": "Each open() outcome",
-      "description": "Every OpenVerify open() ends in exactly one of these. The thick line is opens_total and should match the stack. Skip-prefix opens and opens that never called Rucio are included; Opens classified is only the Rucio lookup subset. unverified = queue, cleartext, or unparsed pass-through, not a successful probe. cmsd_error = cmsd returned an error instead of a redirect. observe = observe mode returned the redirect unchecked.",
+      "title": "Outcome of each open",
+      "description": "Every read open ends in exactly one of these, without stalls (see the stat above). unverified = sent without a check. retry_exhausted = three cmsd destinations failed and the client got the last one. cmsd_error = cmsd returned an error. skip = SKIP_PREFIX.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -503,7 +394,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 9
+        "y": 5
       },
       "targets": [
         {
@@ -511,21 +402,10 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (outcome) (rate(xrootd_openverify_open_outcome_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "sum by (outcome) (rate(xrootd_openverify_open_outcome_total{outcome!=\"stall\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
           "legendFormat": "{{outcome}}",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_opens_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "B",
-          "editorMode": "code",
-          "legendFormat": "opens",
           "range": true
         }
       ],
@@ -541,33 +421,10 @@
               "mode": "normal",
               "group": "A"
             }
-          }
+          },
+          "min": 0
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "opens"
-            },
-            "properties": [
-              {
-                "id": "custom.stacking",
-                "value": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              {
-                "id": "custom.lineWidth",
-                "value": 3
-              },
-              {
-                "id": "custom.fillOpacity",
-                "value": 0
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
       "options": {
         "legend": {
@@ -589,8 +446,8 @@
     {
       "type": "timeseries",
       "id": 211,
-      "title": "Why Rucio did not accept",
-      "description": "Reasons an open fell through to cmsd. skipped = ignore prefix (/store/user, /tmp). empty = no usable disk PFN. exhausted = replicas existed but none verified. infra = auth/timeout/error. Stack ≈ (6) Fell through.",
+      "title": "Why an open went to cmsd",
+      "description": "One reason per open, without stalls. empty = Rucio has no usable disk copy. exhausted = Rucio had copies and none was accepted. skipped = RUCIO_IGNORE_PREFIX. auth_error, timeout and error = the lookup failed.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -599,7 +456,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 9
+        "y": 5
       },
       "targets": [
         {
@@ -607,44 +464,84 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(xrootd_openverify_rucio_lookups_total{result=\"skipped\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "sum by (reason) (rate(xrootd_openverify_cmsd_fallback_total{outcome!=\"stall\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
-          "legendFormat": "skipped (ignore prefix)",
+          "legendFormat": "{{reason}}",
           "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "showLegend": true,
+          "sortBy": "Mean",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 213,
+      "title": "Why redirects were not checked",
+      "description": "cmsd_limit = cmsd checks at their own limit. queue_full and queue_timeout = no free check slot. These count queue rejections, so a request that several opens share counts once per open that was refused a slot. retry_exhausted = the last of three failed cmsd destinations.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (result) (rate(xrootd_openverify_queue_admissions_total{result=~\"queue_timeout|queue_full|cmsd_limit\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "refId": "A",
+          "editorMode": "code",
+          "range": true,
+          "legendFormat": "{{result}}"
         },
         {
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(xrootd_openverify_rucio_lookups_total{result=\"empty\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "sum (rate(xrootd_openverify_retry_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "B",
           "editorMode": "code",
-          "legendFormat": "empty (no replicas)",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_rucio_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "C",
-          "editorMode": "code",
-          "legendFormat": "exhausted (replicas failed verify)",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_rucio_lookups_total{result=~\"auth_error|timeout|error\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "D",
-          "editorMode": "code",
-          "legendFormat": "infra (auth/timeout/error)",
-          "range": true
+          "range": true,
+          "legendFormat": "retry_exhausted"
         }
       ],
       "fieldConfig": {
@@ -659,7 +556,8 @@
               "mode": "normal",
               "group": "A"
             }
-          }
+          },
+          "min": 0
         },
         "overrides": []
       },
@@ -682,18 +580,18 @@
     },
     {
       "type": "timeseries",
-      "id": 50,
-      "title": "Accepted landing (Rucio / cmsd / transit / skip)",
-      "description": "Where the client redirect was sent, and whether that hop was checked. verified = open_verify succeeded. cache = positive-cache hit. unverified = queue, cleartext, or unparsed pass-through (not a successful probe). passthrough = transit ENOENT hop or XRD_OPENVERIFY_SKIP_PREFIX. Does not include stalls, cmsd errors, or retry exhausted.",
+      "id": 214,
+      "title": "Redirects by protocol and route",
+      "description": "Checked and unchecked redirects (0.5.20+). davs = HTTP clients. ignored = cmsd redirects for RUCIO_IGNORE_PREFIX paths.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 17
+        "w": 12,
+        "x": 12,
+        "y": 13
       },
       "targets": [
         {
@@ -701,10 +599,11 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, disposition) (rate(xrootd_openverify_location_source_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "sum by (protocol, route) (rate(xrootd_openverify_checked_total{xrootd_instance=~\"$instance\"}[$rate_interval])) + sum by (protocol, route) (rate(xrootd_openverify_unverified_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
-          "legendFormat": "{{source}} {{disposition}}"
+          "range": true,
+          "legendFormat": "{{protocol}} {{route}}"
         }
       ],
       "fieldConfig": {
@@ -713,13 +612,14 @@
           "custom": {
             "drawStyle": "line",
             "lineWidth": 2,
-            "fillOpacity": 15,
+            "fillOpacity": 20,
             "showPoints": "never",
             "stacking": {
               "mode": "normal",
               "group": "A"
             }
-          }
+          },
+          "min": 0
         },
         "overrides": []
       },
@@ -742,898 +642,31 @@
     },
     {
       "type": "row",
-      "title": "1b. Selected site — probes to this hop",
+      "id": 902,
+      "title": "2. Choice of copy",
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 25
+        "y": 21
       },
       "collapsed": false,
       "panels": []
-    },
-    {
-      "type": "stat",
-      "id": 300,
-      "title": "Rucio probes / s",
-      "description": "open_verify against this host after a Rucio PFN redirect. Cache hits are not probes. Needs OpenVerify 0.5.6+. Site picker.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 26
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_verify_probes_total{source=\"rucio\",xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 301,
-      "title": "cmsd probes / s",
-      "description": "open_verify against this host after a cmsd redirect. Cache hits are not probes. Needs OpenVerify 0.5.6+. Site picker.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 26
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_verify_probes_total{source=\"cmsd\",xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "orange",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 302,
-      "title": "Success / s",
-      "description": "Probes that passed Open/Stat/VectorRead on the selected host(s).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 26
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_verify_probes_total{result=\"success\",xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 303,
-      "title": "Failure / s",
-      "description": "Probes that failed on the selected host(s). Split by reason in the chart below.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 26
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_verify_probes_total{result=\"failure\",xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 304,
-      "title": "Probe rate by locate path and result",
-      "description": "Every XrdCl open_verify to the Site picker host(s). source=rucio is a catalog PFN gateway; source=cmsd is a cmsd hop (often a regional). Cache hits do not appear. Pick one host (e.g. pubxrootd.hep.wisc.edu) to see that site's story.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 16,
-        "x": 0,
-        "y": 30
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (source, result) (rate(xrootd_openverify_verify_probes_total{xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "range": true,
-          "legendFormat": "{{source}} {{result}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 20,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "showLegend": true,
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 305,
-      "title": "Probe success ratio",
-      "description": "success / (success+failure) for the selected host(s). 1 = all probes OK.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 30
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_verify_probes_total{result=\"success\",xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval])) / clamp_min(sum(rate(xrootd_openverify_verify_probes_total{xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval])), 1e-9)",
-          "refId": "A",
-          "editorMode": "code",
-          "range": true,
-          "legendFormat": "success ratio"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            }
-          },
-          "min": 0,
-          "max": 1
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "showLegend": true,
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 306,
-      "title": "Failures by reason",
-      "description": "Same Site picker. Why probes failed (permission_denied, operation_expired, …).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 38
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (reason) (rate(xrootd_openverify_verify_failures_total{xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "range": true,
-          "legendFormat": "{{reason}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 20,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "showLegend": true,
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 307,
-      "title": "Failures by locate path",
-      "description": "Rucio-path vs cmsd-path failures for the selected host(s).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 38
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (source) (rate(xrootd_openverify_verify_failures_total{xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "range": true,
-          "legendFormat": "{{source}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 20,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "showLegend": true,
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "type": "row",
-      "title": "2. Rucio path — in order",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 46
-      },
-      "collapsed": false,
-      "panels": []
-    },
-    {
-      "type": "stat",
-      "id": 31,
-      "title": "Rucio soft-fail / s",
-      "description": "empty + auth_error + timeout + error. No Rucio probe ran; open went to cmsd. Does not include skipped or exhausted.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 47
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_rucio_lookups_total{result=~\"empty|auth_error|timeout|error\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 32,
-      "title": "Rucio replicas exhausted / s",
-      "description": "lookup=ok but no PFN accepted. Next hop is cmsd (then maybe recovered — see cmsd path). From 0.5.17 opens that end in a cmsd stall do not count, because each repeat by a waiting client counted.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 47
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_rucio_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 30,
-      "title": "Rucio probe failures / s",
-      "description": "Live probes that failed against a Rucio-chosen replica. Filtered by Site and Error reason.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 47
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_verify_failures_total{source=\"rucio\",xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 54,
-      "title": "Rucio list cache hit ratio",
-      "description": "Share of list_replicas calls served from the (lfn, scheme) LRU. Hits skip the REST call. Both hits and misses are included in Rucio lookups; only misses are in locate RTT.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 47
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "(sum(rate(xrootd_openverify_rucio_list_cache_total{result=\"hit\",xrootd_instance=~\"$instance\"}[$rate_interval]))) / clamp_min(sum(rate(xrootd_openverify_rucio_list_cache_total{xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-          "refId": "A",
-          "editorMode": "code",
-          "legendFormat": ""
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "decimals": 3,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 0.3
-              },
-              {
-                "color": "green",
-                "value": 0.6
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto"
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 51,
-      "title": "Rucio step 1 — list_replicas decision",
-      "description": "First thing Rucio-first does: classify the LFN. ok = disk PFNs returned (then try verify). skipped = ignore prefix, no REST. empty / auth / timeout / error = soft-fail to cmsd. Includes list-cache hits for ok/empty.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 51
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (result) (rate(xrootd_openverify_rucio_lookups_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "legendFormat": "{{result}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "showLegend": true,
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 123,
-      "title": "Rucio step 1b — skipped by prefix",
-      "description": "Ignore-prefix skips split by the matched XRD_OPENVERIFY_RUCIO_IGNORE_PREFIX. Needs OpenVerify 0.5.4+. Canary: /store/user and /tmp. Distinct from skip_prefix_total (no verify; needs 0.5.5+).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 51
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (reason) (rate(xrootd_openverify_rucio_skipped_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "legendFormat": "{{reason}}",
-          "range": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 20,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "showLegend": true,
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 302,
-      "title": "SKIP_PREFIX by matched prefix",
-      "description": "XRD_OPENVERIFY_SKIP_PREFIX: cmsd locate, no Rucio lookup, no verify. Distinct from Rucio ignore-prefix (rucio_skipped_total), which still verifies the cmsd hop. These opens are outcome skip and are not part of Opens classified.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 59
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (reason) (rate(xrootd_openverify_skip_prefix_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "legendFormat": "{{reason}}",
-          "range": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 20,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "showLegend": true,
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
     },
     {
       "type": "timeseries",
       "id": 53,
-      "title": "Rucio step 2 — which replica was accepted",
-      "description": "For lookup=ok: which ordered PFN passed verify or the positive cache (replica 1…5+). Queue and other unverified pass-throughs are excluded. exhausted = every replica failed or was skipped, then cmsd. Observe mode only tries replica 1.",
+      "title": "Rucio copy that was accepted",
+      "description": "Position of the copy that passed a check or the positive cache. exhausted = none of the copies was accepted and the open went to cmsd, without stalls.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
-        "y": 67
+        "y": 22
       },
       "targets": [
         {
@@ -1671,67 +704,8 @@
               "mode": "normal",
               "group": "A"
             }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "showLegend": true,
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 34,
-      "title": "Rucio probe failures by error",
-      "description": "Why Rucio-selected probes fail (timeout, auth, not found, …). Uses Site and Error reason filters.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 75
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
           },
-          "expr": "sum by (reason) (rate(xrootd_openverify_verify_failures_total{source=\"rucio\",xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "legendFormat": "{{reason}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
+          "min": 0
         },
         "overrides": []
       },
@@ -1754,9 +728,9 @@
     },
     {
       "type": "timeseries",
-      "id": 35,
-      "title": "Rucio redirect destinations (failures)",
-      "description": "Destinations that failed a live probe on the Rucio locate path. Uses Site and Error reason filters. Legend sorted by mean rate.",
+      "id": 55,
+      "title": "cmsd destination that was accepted",
+      "description": "Which cmsd redirect passed a check or the positive cache, out of at most three. exhausted = none did, and the client got the last one. Redirects sent without a check are not included.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1765,7 +739,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 75
+        "y": 22
       },
       "targets": [
         {
@@ -1773,10 +747,22 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (host) (rate(xrootd_openverify_verify_failures_total{source=\"rucio\",xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$rate_interval]))",
+          "expr": "sum by (attempt) (rate(xrootd_openverify_accepted_total{source=\"cmsd\",disposition=~\"verified|cache\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "A",
+          "legendFormat": "attempt {{attempt}}",
           "editorMode": "code",
-          "legendFormat": "{{host}}"
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(xrootd_openverify_retry_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "refId": "B",
+          "legendFormat": "exhausted",
+          "editorMode": "code",
+          "range": true
         }
       ],
       "fieldConfig": {
@@ -1791,7 +777,8 @@
               "mode": "normal",
               "group": "A"
             }
-          }
+          },
+          "min": 0
         },
         "overrides": []
       },
@@ -1813,19 +800,19 @@
       }
     },
     {
-      "type": "table",
-      "id": 36,
-      "title": "Rucio redirect destination failures (selected time range)",
-      "description": "Total Rucio-path probe failures in the dashboard time range, by destination and error. Sorted by count.",
+      "type": "timeseries",
+      "id": 56,
+      "title": "Distance to the accepted Rucio site",
+      "description": "Where the accepted Rucio copy is relative to the client. Only with XRD_OPENVERIFY_RUCIO_SELECT=geoip. unknown = the client address is not in the GeoIP database.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 10,
         "x": 0,
-        "y": 83
+        "y": 30
       },
       "targets": [
         {
@@ -1833,176 +820,61 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (host, port, reason) (increase(xrootd_openverify_verify_failures_total{source=\"rucio\",xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$__range]))",
+          "expr": "sum by (level) (rate(xrootd_openverify_rucio_geo_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
-          "instant": true,
-          "format": "table"
+          "range": true,
+          "legendFormat": "{{level}}"
         }
       ],
       "fieldConfig": {
-        "defaults": {},
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Count"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "none"
-              },
-              {
-                "id": "decimals",
-                "value": 0
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "showHeader": true,
-        "sortBy": [
-          {
-            "displayName": "Count",
-            "desc": true
-          }
-        ]
-      },
-      "transformations": [
-        {
-          "id": "merge",
-          "options": {}
-        },
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "job": true,
-              "instance": true,
-              "xrootd_instance": true
-            },
-            "renameByName": {
-              "host": "Site",
-              "port": "Port",
-              "reason": "Error",
-              "Value": "Count"
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
             }
-          }
-        }
-      ]
-    },
-    {
-      "type": "stat",
-      "id": 121,
-      "title": "Rucio list cache hits / s",
-      "description": "LRU hits — no REST call. Does not appear in Rucio lookups (REST).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 91
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
           },
-          "expr": "sum(rate(xrootd_openverify_rucio_list_cache_total{result=\"hit\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "legendFormat": ""
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "decimals": 2
+          "min": 0
         },
         "overrides": []
       },
       "options": {
-        "reduceOptions": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
           "calcs": [
-            "lastNotNull"
+            "lastNotNull",
+            "mean"
           ],
-          "fields": "",
-          "values": false
+          "showLegend": true,
+          "sortBy": "Mean",
+          "sortDesc": true
         },
-        "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 122,
-      "title": "Rucio list cache misses / s",
-      "description": "LRU misses — each miss becomes one Rucio lookups (REST) outcome (ok/empty/…).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 91
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_rucio_list_cache_total{result=\"miss\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "legendFormat": ""
+        "tooltip": {
+          "mode": "multi"
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "decimals": 2
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto"
       }
     },
     {
       "type": "timeseries",
       "id": 68,
-      "title": "Rucio list_replicas p50 / p95 / p99",
-      "description": "Timeseries of cache-miss list_replicas wall time (Acquire + optional auth + POST). Not the site probe. Cache hits are not included.",
+      "title": "Rucio lookup time",
+      "description": "Time of list_replicas requests, without answers from the list cache.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 91
+        "w": 10,
+        "x": 10,
+        "y": 30
       },
       "targets": [
         {
@@ -2051,7 +923,8 @@
               "mode": "none",
               "group": "A"
             }
-          }
+          },
+          "min": 0
         },
         "overrides": []
       },
@@ -2073,31 +946,19 @@
       }
     },
     {
-      "type": "row",
-      "title": "3. cmsd path — in order",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 99
-      },
-      "collapsed": false,
-      "panels": []
-    },
-    {
-      "type": "timeseries",
-      "id": 220,
-      "title": "cmsd step 1 — lookup stalls",
-      "description": "cmsd returned SFS_STALL before a destination. Client waits and retries; that retry is a new open() (counted again in the funnel). Not a site failure.",
+      "type": "stat",
+      "id": 54,
+      "title": "List cache hits",
+      "description": "Share of Rucio lookups answered from memory, without a request to Rucio.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 100
+        "w": 4,
+        "x": 20,
+        "y": 30
       },
       "targets": [
         {
@@ -2105,258 +966,31 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(xrootd_openverify_cmsd_stalls_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "(sum(rate(xrootd_openverify_rucio_list_cache_total{result=\"hit\",xrootd_instance=~\"$instance\"}[$rate_interval]))) / (sum(rate(xrootd_openverify_rucio_list_cache_total{xrootd_instance=~\"$instance\"}[$rate_interval])) > 0)",
           "refId": "A",
           "editorMode": "code",
-          "legendFormat": "stalls",
-          "range": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 20,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "showLegend": true,
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 55,
-      "title": "cmsd step 2 — which hop was accepted",
-      "description": "Which cmsd redirect candidate passed verify or the positive cache (attempt 1…3). Unverified pass-through is excluded. exhausted = the 3-attempt budget was spent and the last redirect was returned unchecked.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 100
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (attempt) (rate(xrootd_openverify_accepted_total{source=\"cmsd\",disposition=~\"verified|cache\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "legendFormat": "attempt {{attempt}}",
-          "editorMode": "code",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_retry_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "B",
-          "legendFormat": "exhausted",
-          "editorMode": "code",
-          "range": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "showLegend": true,
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "type": "stat",
-      "id": 41,
-      "title": "cmsd retries exhausted / s",
-      "description": "Enforce mode spent the 3-attempt cmsd budget with no checked accept and returned the last redirect unverified. Observe mode does not increment this.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 108
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_retry_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 112,
-      "title": "cmsd recovered after Rucio exhaust / s",
-      "description": "Rucio had replicas, all failed verify, then cmsd openverify accepted. Subset of cmsd accepts.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 108
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_rucio_exhausted_recovered_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
-    },
-    {
-      "type": "stat",
-      "id": 33,
-      "title": "cmsd recovery ratio after Rucio exhaust",
-      "description": "recovered / exhausted: fraction of Rucio-exhaust opens that cmsd then saved. Use with the absolute rate — a high ratio on tiny volume is less meaningful.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 108
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_rucio_exhausted_recovered_total{xrootd_instance=~\"$instance\"}[$rate_interval]))\n/\nclamp_min(sum(rate(xrootd_openverify_rucio_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-          "refId": "A",
-          "editorMode": "code",
+          "legendFormat": "",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
+          "decimals": 1,
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "blue",
+                "color": "red",
                 "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.3
+              },
+              {
+                "color": "green",
+                "value": 0.6
               }
             ]
           }
@@ -2367,78 +1001,42 @@
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
-          ]
+          ],
+          "fields": "",
+          "values": false
         },
         "colorMode": "value",
-        "graphMode": "area"
+        "graphMode": "area",
+        "textMode": "auto"
       }
     },
     {
-      "type": "stat",
-      "id": 40,
-      "title": "cmsd probe failures / s",
-      "description": "Live probes that failed against a cmsd-chosen redirect. Filtered by Site and Error reason.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
+      "type": "row",
+      "id": 903,
+      "title": "3. Checks by site",
       "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 108
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 38
       },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(xrootd_openverify_verify_failures_total{source=\"cmsd\",xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$rate_interval]))",
-          "refId": "A",
-          "editorMode": "code",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "value",
-        "graphMode": "area"
-      }
+      "collapsed": false,
+      "panels": []
     },
     {
       "type": "timeseries",
-      "id": 303,
-      "title": "cmsd recovery vs Rucio catalog",
-      "description": "After Rucio exhaust, cmsd accepted a site. Compares the data server behind it with the Rucio hosts (0.5.17+). overlap = Rucio listed that server. same_domain = Rucio listed another host of its domain, usually the same site. catalog_disagree = no listed host in that domain. unknown = no name to compare. The results sum to cmsd recovered after Rucio exhaust.",
+      "id": 304,
+      "title": "Checks by route, protocol and result",
+      "description": "Checks of the selected sites. Positive and negative cache hits are not checks. The protocol label needs 0.5.20.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 16,
         "x": 0,
-        "y": 112
+        "y": 39
       },
       "targets": [
         {
@@ -2446,11 +1044,11 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (result) (rate(xrootd_openverify_rucio_cmsd_compare_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "sum by (source, protocol, result) (rate(xrootd_openverify_verify_probes_total{xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
-          "legendFormat": "{{result}}",
-          "range": true
+          "range": true,
+          "legendFormat": "{{source}} {{protocol}} {{result}}"
         }
       ],
       "fieldConfig": {
@@ -2465,7 +1063,8 @@
               "mode": "normal",
               "group": "A"
             }
-          }
+          },
+          "min": 0
         },
         "overrides": []
       },
@@ -2488,9 +1087,72 @@
     },
     {
       "type": "timeseries",
-      "id": 43,
-      "title": "cmsd probe failures by error",
-      "description": "Why cmsd-selected probes fail. Uses Site and Error reason filters.",
+      "id": 305,
+      "title": "Success ratio of checks",
+      "description": "By route and protocol, for the selected sites.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 39
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (source, protocol) (rate(xrootd_openverify_verify_probes_total{result=\"success\",xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval])) / (sum by (source, protocol) (rate(xrootd_openverify_verify_probes_total{xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval])) > 0)",
+          "refId": "A",
+          "editorMode": "code",
+          "range": true,
+          "legendFormat": "{{source}} {{protocol}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "showLegend": true,
+          "sortBy": "Mean",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 306,
+      "title": "Failed checks by reason",
+      "description": "Uses the Site and Error reason filters.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2499,7 +1161,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 120
+        "y": 47
       },
       "targets": [
         {
@@ -2507,10 +1169,11 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason) (rate(xrootd_openverify_verify_failures_total{source=\"cmsd\",xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$rate_interval]))",
+          "expr": "sum by (source, reason) (rate(xrootd_openverify_verify_failures_total{reason=~\"$reason\",xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
-          "legendFormat": "{{reason}}"
+          "range": true,
+          "legendFormat": "{{source}} {{reason}}"
         }
       ],
       "fieldConfig": {
@@ -2519,13 +1182,14 @@
           "custom": {
             "drawStyle": "line",
             "lineWidth": 2,
-            "fillOpacity": 15,
+            "fillOpacity": 20,
             "showPoints": "never",
             "stacking": {
               "mode": "normal",
               "group": "A"
             }
-          }
+          },
+          "min": 0
         },
         "overrides": []
       },
@@ -2548,9 +1212,9 @@
     },
     {
       "type": "timeseries",
-      "id": 44,
-      "title": "cmsd redirect destinations (failures)",
-      "description": "Destinations that failed a live probe on the cmsd locate path. Uses Site and Error reason filters. Legend sorted by mean rate.",
+      "id": 35,
+      "title": "Sites with the most failed checks",
+      "description": "The 10 highest at each point in time. Uses the Site and Error reason filters.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2559,7 +1223,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 120
+        "y": 47
       },
       "targets": [
         {
@@ -2567,10 +1231,11 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (host) (rate(xrootd_openverify_verify_failures_total{source=\"cmsd\",xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$rate_interval]))",
+          "expr": "topk(10, sum by (host, port) (rate(xrootd_openverify_verify_failures_total{reason=~\"$reason\",xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval])))",
           "refId": "A",
           "editorMode": "code",
-          "legendFormat": "{{host}}"
+          "range": true,
+          "legendFormat": "{{host}}:{{port}}"
         }
       ],
       "fieldConfig": {
@@ -2579,13 +1244,14 @@
           "custom": {
             "drawStyle": "line",
             "lineWidth": 2,
-            "fillOpacity": 15,
+            "fillOpacity": 20,
             "showPoints": "never",
             "stacking": {
               "mode": "normal",
               "group": "A"
             }
-          }
+          },
+          "min": 0
         },
         "overrides": []
       },
@@ -2608,18 +1274,18 @@
     },
     {
       "type": "table",
-      "id": 45,
-      "title": "cmsd redirect destination failures (selected time range)",
-      "description": "Total cmsd-path probe failures in the dashboard time range, by destination and error. Sorted by count.",
+      "id": 36,
+      "title": "Failed checks (selected time range)",
+      "description": "By site, route, protocol and reason. The protocol column needs 0.5.20.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 8,
+        "h": 9,
         "w": 24,
         "x": 0,
-        "y": 128
+        "y": 55
       },
       "targets": [
         {
@@ -2627,7 +1293,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (host, port, reason) (increase(xrootd_openverify_verify_failures_total{source=\"cmsd\",xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$__range]))",
+          "expr": "sum by (host, port, source, protocol, reason) (increase(xrootd_openverify_verify_failures_total{xrootd_instance=~\"$instance\",host=~\"$site\",reason=~\"$reason\"}[$__range])) > 0",
           "refId": "A",
           "editorMode": "code",
           "instant": true,
@@ -2683,7 +1349,17 @@
               "host": "Site",
               "port": "Port",
               "reason": "Error",
-              "Value": "Count"
+              "Value": "Count",
+              "source": "Route",
+              "protocol": "Protocol"
+            },
+            "indexByName": {
+              "host": 0,
+              "port": 1,
+              "source": 2,
+              "protocol": 3,
+              "reason": 4,
+              "Value": 5
             }
           }
         }
@@ -2691,1372 +1367,13 @@
     },
     {
       "type": "row",
-      "title": "4. OpenVerify internals (cache, queue, delay)",
+      "id": 904,
+      "title": "4. Site health",
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 136
-      },
-      "collapsed": true,
-      "panels": [
-        {
-          "type": "stat",
-          "id": 10,
-          "title": "OpenVerify redirects / s",
-          "description": "Redirect hops that entered the OpenVerify plugin. Compare with the AAA total above; they should be close when OpenVerify is on the open path.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 0,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_redirects_handled_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "instant": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "blue",
-                    "value": null
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "colorMode": "value",
-            "graphMode": "area"
-          }
-        },
-        {
-          "type": "stat",
-          "id": 11,
-          "title": "Verify failure rate",
-          "description": "Share of live probe opens that failed on the Site picker host(s). Cache hits and queue rejects are not included. Needs OpenVerify 0.5.6+ (verify_probes_total).",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 6,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_verify_probes_total{result=\"failure\",xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))\n/\nclamp_min(sum(rate(xrootd_openverify_verify_probes_total{xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval])), 1e-9)",
-              "refId": "A",
-              "editorMode": "code",
-              "instant": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percentunit",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "blue",
-                    "value": null
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "colorMode": "value",
-            "graphMode": "area"
-          }
-        },
-        {
-          "type": "stat",
-          "id": 12,
-          "title": "Queue rejects / s",
-          "description": "Queue full, waited too long, or cmsd checks at their own limit (cmsd_limit, 0.5.18+). These redirects go to the client unverified and do not add the site to tried=. Per-site inflight cap is host_busy (see Per-site inflight busy).",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 12,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_queue_admissions_total{result=~\"queue_timeout|queue_full|cmsd_limit\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "instant": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "blue",
-                    "value": null
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "colorMode": "value",
-            "graphMode": "area"
-          }
-        },
-        {
-          "type": "stat",
-          "id": 13,
-          "title": "Unhealthy sites",
-          "description": "Distinct sites quarantined on any selected redirector. All counts each site once, even if several redirectors have it quarantined. Zero while the fail-safe is tripped. In observe mode clients are still redirected there; OpenVerify tries to skip them.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 18,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "count(min by (host, port) (xrootd_openverify_site_healthy{xrootd_instance=~\"$instance\",host=~\"$site\"}) == 0) or vector(0)",
-              "refId": "A",
-              "editorMode": "code",
-              "instant": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "blue",
-                    "value": null
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "colorMode": "value",
-            "graphMode": "area"
-          }
-        },
-        {
-          "type": "stat",
-          "id": 14,
-          "title": "Positive cache hit ratio",
-          "description": "Share of lookups that found a recent successful probe and skipped a new live open.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 0,
-            "y": 4
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_cache_lookups_total{result=\"hit_positive\",xrootd_instance=~\"$instance\"}[$rate_interval]))\n/\nclamp_min(sum(rate(xrootd_openverify_cache_lookups_total{xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-              "refId": "A",
-              "editorMode": "code",
-              "instant": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percentunit",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "blue",
-                    "value": null
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "colorMode": "value",
-            "graphMode": "area"
-          }
-        },
-        {
-          "type": "stat",
-          "id": 15,
-          "title": "Negative cache hit ratio",
-          "description": "Share of lookups that found a recent failed probe. In observe mode the redirect is still returned; OpenVerify asks for another site.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 6,
-            "y": 4
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_cache_lookups_total{result=\"hit_negative\",xrootd_instance=~\"$instance\"}[$rate_interval]))\n/\nclamp_min(sum(rate(xrootd_openverify_cache_lookups_total{xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-              "refId": "A",
-              "editorMode": "code",
-              "instant": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percentunit",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "blue",
-                    "value": null
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "colorMode": "value",
-            "graphMode": "area"
-          }
-        },
-        {
-          "type": "stat",
-          "id": 17,
-          "title": "Successful verify time",
-          "description": "Average time for a successful live probe. See the Verify time chart for success vs failure.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 12,
-            "y": 4
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_verify_rtt_seconds_sum{result=\"success\",xrootd_instance=~\"$instance\"}[$rate_interval]))\n/\nclamp_min(sum(rate(xrootd_openverify_verify_rtt_seconds_count{result=\"success\",xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-              "refId": "A",
-              "editorMode": "code",
-              "instant": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "blue",
-                    "value": null
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "colorMode": "value",
-            "graphMode": "area"
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 20,
-          "title": "Verify outcomes",
-          "description": "Probe opens that succeeded or failed on the Site picker host(s). Cache hits and queue rejects are not included. Needs OpenVerify 0.5.6+.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 8
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (result) (rate(xrootd_openverify_verify_probes_total{xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "{{result}}"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 15,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "normal",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 21,
-          "title": "Cache lookups",
-          "description": "What the probe cache returned: hit_positive = reuse a good result; miss = run a live probe; hit_negative = remember a recent failure.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 8
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (result) (rate(xrootd_openverify_cache_lookups_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "{{result}}"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 15,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "normal",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 22,
-          "title": "Verify queue",
-          "description": "admitted = got a probe slot; queue_timeout / queue_full = global FIFO (passed through unverified, not tried=); cmsd_limit = cmsd checks at their own limit, also passed through (0.5.18+); host_busy = this site already at 50% of MAX_INFLIGHT (skipped via tried=).",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 16
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (result) (rate(xrootd_openverify_queue_admissions_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "{{result}}"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 15,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "normal",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 23,
-          "title": "Verify time (success vs failure)",
-          "description": "Average live-probe duration. Failures often sit near the verify timeout when sites hang.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 16
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_verify_rtt_seconds_sum{result=\"success\",xrootd_instance=~\"$instance\"}[$rate_interval]))\n/\nclamp_min(sum(rate(xrootd_openverify_verify_rtt_seconds_count{result=\"success\",xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "success"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_verify_rtt_seconds_sum{result=\"failure\",xrootd_instance=~\"$instance\"}[$rate_interval]))\n/\nclamp_min(sum(rate(xrootd_openverify_verify_rtt_seconds_count{result=\"failure\",xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-              "refId": "B",
-              "editorMode": "code",
-              "legendFormat": "failure"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 10,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 24,
-          "title": "Redirect delay (p50 / p95 / p99)",
-          "description": "How long OpenVerify holds the client redirect before accepting or retrying (queue wait + probe). These percentiles use the Delay outcome filter, the same filter as the heatmap. A mixed all-outcomes percentile hides whether a spike is a cache hit, a queue wait, or a verify timeout.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 24
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "histogram_quantile(0.50, sum by (le) (rate(xrootd_openverify_redirect_delay_seconds_bucket{outcome=~\"$delay_outcome\",xrootd_instance=~\"$instance\"}[$rate_interval])))",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "p50"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "histogram_quantile(0.95, sum by (le) (rate(xrootd_openverify_redirect_delay_seconds_bucket{outcome=~\"$delay_outcome\",xrootd_instance=~\"$instance\"}[$rate_interval])))",
-              "refId": "B",
-              "editorMode": "code",
-              "legendFormat": "p95"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "histogram_quantile(0.99, sum by (le) (rate(xrootd_openverify_redirect_delay_seconds_bucket{outcome=~\"$delay_outcome\",xrootd_instance=~\"$instance\"}[$rate_interval])))",
-              "refId": "C",
-              "editorMode": "code",
-              "legendFormat": "p99"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 10,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        },
-        {
-          "type": "heatmap",
-          "id": 25,
-          "title": "Redirect delay distribution",
-          "description": "Full distribution of redirect hold time. Use the Delay outcome variable to focus on verify success/failure, queue rejects, cache hits, or avoided redirects. Does not include cmsd SFS_STALL (client-owned lookup delay).",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 24
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (le) (rate(xrootd_openverify_redirect_delay_seconds_bucket{xrootd_instance=~\"$instance\",outcome=~\"$delay_outcome\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "{{le}}",
-              "format": "heatmap",
-              "range": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "custom": {
-                "scaleDistribution": {
-                  "type": "linear"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "calculate": false,
-            "yBucketBound": "auto",
-            "yBucketSize": null,
-            "rowsFrame": {
-              "layout": "auto"
-            },
-            "color": {
-              "mode": "scheme",
-              "scheme": "Spectral",
-              "fill": "dark-orange",
-              "reverse": false,
-              "steps": 64,
-              "min": null,
-              "max": null,
-              "exponent": 0.5
-            },
-            "cellGap": 1,
-            "filterValues": {
-              "le": 1e-09
-            },
-            "tooltip": {
-              "mode": "single",
-              "yHistogram": true
-            },
-            "legend": {
-              "show": true
-            },
-            "yAxis": {
-              "axisPlacement": "left",
-              "reverse": false,
-              "unit": "s",
-              "decimals": 3
-            },
-            "cellValues": {
-              "unit": "ops"
-            }
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 305,
-          "title": "Queue wait (admitted vs timeout)",
-          "description": "Mean FIFO wait for leaders. admitted = got a probe slot. timeout = hit QUEUE_TIMEOUT and never ran open_verify. queue_full rejects are not in this histogram. Compare with Verify time: redirect delay is queue wait plus probe time.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 24,
-            "x": 0,
-            "y": 32
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_queue_wait_seconds_sum{result=\"admitted\",xrootd_instance=~\"$instance\"}[$rate_interval])) / clamp_min(sum(rate(xrootd_openverify_queue_wait_seconds_count{result=\"admitted\",xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "admitted",
-              "range": true
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_queue_wait_seconds_sum{result=\"timeout\",xrootd_instance=~\"$instance\"}[$rate_interval])) / clamp_min(sum(rate(xrootd_openverify_queue_wait_seconds_count{result=\"timeout\",xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-              "refId": "B",
-              "editorMode": "code",
-              "legendFormat": "timeout",
-              "range": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 20,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "type": "row",
-      "title": "5. Rucio curl pool",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 137
-      },
-      "collapsed": true,
-      "panels": [
-        {
-          "type": "stat",
-          "id": 113,
-          "title": "TCP reuse ratio",
-          "description": "Share of Rucio HTTP transfers with CURLINFO_NUM_CONNECTS==0 (keep-alive). Low under load means Rucio/proxy closes connections or idle > MAXAGE_CONN.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 0,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "(sum(rate(xrootd_openverify_rucio_curl_tcp_total{result=\"reused\",xrootd_instance=~\"$instance\"}[$rate_interval]))) / clamp_min(sum(rate(xrootd_openverify_rucio_curl_tcp_total{xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": ""
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percentunit",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "red",
-                    "value": null
-                  },
-                  {
-                    "color": "yellow",
-                    "value": 0.5
-                  },
-                  {
-                    "color": "green",
-                    "value": 0.8
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "fields": "",
-              "values": false
-            },
-            "colorMode": "value",
-            "graphMode": "area",
-            "textMode": "auto"
-          }
-        },
-        {
-          "type": "stat",
-          "id": 114,
-          "title": "Easy-handle reuse ratio",
-          "description": "Share of transfers that reused an idle pooled CURL* (vs curl_easy_init under load). Warm min should keep this high once the pool is filled.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 6,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "(sum(rate(xrootd_openverify_rucio_curl_handle_total{result=\"reused\",xrootd_instance=~\"$instance\"}[$rate_interval]))) / clamp_min(sum(rate(xrootd_openverify_rucio_curl_handle_total{xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": ""
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percentunit",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "red",
-                    "value": null
-                  },
-                  {
-                    "color": "yellow",
-                    "value": 0.5
-                  },
-                  {
-                    "color": "green",
-                    "value": 0.8
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "fields": "",
-              "values": false
-            },
-            "colorMode": "value",
-            "graphMode": "area",
-            "textMode": "auto"
-          }
-        },
-        {
-          "type": "stat",
-          "id": 115,
-          "title": "Pool handles (now)",
-          "description": "Current easy handles in the elastic pool (between POOL_MIN and POOL_MAX).",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 12,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(xrootd_openverify_rucio_curl_pool_handles{xrootd_instance=~\"$instance\"})",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": ""
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "decimals": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "fields": "",
-              "values": false
-            },
-            "colorMode": "value",
-            "graphMode": "area",
-            "textMode": "auto"
-          }
-        },
-        {
-          "type": "stat",
-          "id": 116,
-          "title": "Pool inflight (now)",
-          "description": "Checked-out easy handles currently in a Rucio auth/list transfer.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 18,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(xrootd_openverify_rucio_curl_pool_inflight{xrootd_instance=~\"$instance\"})",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": ""
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "decimals": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "fields": "",
-              "values": false
-            },
-            "colorMode": "value",
-            "graphMode": "area",
-            "textMode": "auto"
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 117,
-          "title": "TCP connection reuse",
-          "description": "reused = CURLINFO_NUM_CONNECTS==0; new = opened a TCP(+TLS) connection for this transfer.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 4
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (result) (rate(xrootd_openverify_rucio_curl_tcp_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "{{result}}"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 15,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "normal",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 118,
-          "title": "Easy-handle reuse",
-          "description": "reused = Acquire returned an idle pooled handle; new = pool grew with curl_easy_init.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 4
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (result) (rate(xrootd_openverify_rucio_curl_handle_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "{{result}}"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 15,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "normal",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 119,
-          "title": "Curl pool size",
-          "description": "handles = total easies; idle = available; inflight = checked out. Should rise with concurrent list_replicas, then fall after idle TTL (~15s).",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 12
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(xrootd_openverify_rucio_curl_pool_handles{xrootd_instance=~\"$instance\"})",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "handles"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(xrootd_openverify_rucio_curl_pool_idle{xrootd_instance=~\"$instance\"})",
-              "refId": "B",
-              "editorMode": "code",
-              "legendFormat": "idle"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(xrootd_openverify_rucio_curl_pool_inflight{xrootd_instance=~\"$instance\"})",
-              "refId": "C",
-              "editorMode": "code",
-              "legendFormat": "inflight"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 10,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 120,
-          "title": "Curl pool grow / shrink",
-          "description": "grows = demand-driven creates above warm min; shrinks = idle extras destroyed. Sustained grow without shrink → stuck at high size or max.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 12
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_rucio_curl_pool_grows_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "grows / s"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_rucio_curl_pool_shrinks_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-              "refId": "B",
-              "editorMode": "code",
-              "legendFormat": "shrinks / s"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 10,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "type": "row",
-      "title": "6. Site health",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 138
+        "y": 64
       },
       "collapsed": false,
       "panels": []
@@ -4065,7 +1382,7 @@
       "type": "timeseries",
       "id": 62,
       "title": "Quarantine burst (fail-safe)",
-      "description": "How close OpenVerify is to the mass-quarantine circuit breaker. The breaker is per redirector: with several selected, 'entered quarantine in window' and the threshold are the highest among them, and 'fail-safe tripped' is 1 if any of them is tripped. 'currently quarantined' counts each site once if any selected redirector is skipping it, and it follows the Site picker. The window count, threshold, and tripped flag ignore Site. If a redirector's window count hits its threshold, fail-safe trips there: those sites are released and skip is disabled until the hold expires. Trips that already cleared are on Fail-safe trips in view, not on the tripped line.",
+      "description": "The fail-safe releases all quarantined sites when too many enter quarantine within its window. It works per redirector, so with several selected the window count, the threshold and the tripped line show the highest one. Only 'currently quarantined' follows the Site filter.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -4074,7 +1391,7 @@
         "h": 8,
         "w": 18,
         "x": 0,
-        "y": 139
+        "y": 65
       },
       "targets": [
         {
@@ -4211,10 +1528,10 @@
           "placement": "right",
           "calcs": [
             "lastNotNull",
-            "max"
+            "mean"
           ],
           "showLegend": true,
-          "sortBy": "Last *",
+          "sortBy": "Mean",
           "sortDesc": true
         },
         "tooltip": {
@@ -4224,7 +1541,7 @@
     },
     {
       "type": "stat",
-      "id": 304,
+      "id": 63,
       "title": "Fail-safe trips in view",
       "description": "Times the mass-quarantine breaker opened during the dashboard time range, summed across selected redirectors. The tripped line is only the current state, so a trip that already cleared still shows up here. Ignores the Site picker.",
       "datasource": {
@@ -4235,7 +1552,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 139
+        "y": 65
       },
       "targets": [
         {
@@ -4287,7 +1604,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 147
+        "y": 73
       },
       "targets": [
         {
@@ -4363,7 +1680,7 @@
       "type": "table",
       "id": 61,
       "title": "Site status (selected time range)",
-      "description": "One row per site across the selected redirectors. Health score is the worst EWMA. Healthy is 0 if any selected redirector has the site quarantined. Successes and failures are summed over the dashboard time range.",
+      "description": "One row per site. Health score: 0 is good, 1 is bad, the worst over the selected redirectors. A site is quarantined if any selected redirector skips it.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -4372,7 +1689,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 147
+        "y": 73
       },
       "targets": [
         {
@@ -4422,7 +1739,64 @@
       ],
       "fieldConfig": {
         "defaults": {},
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Healthy"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "quarantined",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "yes",
+                        "color": "green",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Health score"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "Successes|Failures"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "showHeader": true,
@@ -4461,241 +1835,126 @@
       ]
     },
     {
-      "type": "row",
-      "title": "7. Avoidance & retries",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 155
+      "type": "timeseries",
+      "id": 73,
+      "title": "Destinations skipped without a check",
+      "description": "quarantine = unhealthy site. negative_cache = a recent check of this file there failed. host_busy = the site already holds its share of the check slots.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
       },
-      "collapsed": true,
-      "panels": [
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 81
+      },
+      "targets": [
         {
-          "type": "stat",
-          "id": 70,
-          "title": "Bad redirects avoided / s",
-          "description": "Redirects skipped because the site was quarantined or in the negative cache (client gets tried= and another site). Near 0 when avoidance is not active.",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 0,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_redirects_avoided_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "instant": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "blue",
-                    "value": null
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "colorMode": "value",
-            "graphMode": "area"
-          }
-        },
-        {
-          "type": "stat",
-          "id": 71,
-          "title": "Avoidance rate",
-          "description": "Avoided redirects as a share of OpenVerify-handled redirects. Near 0 when avoidance is not active.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 6,
-            "x": 6,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(rate(xrootd_openverify_redirects_avoided_total{xrootd_instance=~\"$instance\"}[$rate_interval]))\n/\nclamp_min(sum(rate(xrootd_openverify_redirects_handled_total{xrootd_instance=~\"$instance\"}[$rate_interval])), 1e-9)",
-              "refId": "A",
-              "editorMode": "code",
-              "instant": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percentunit",
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "blue",
-                    "value": null
-                  }
-                ]
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "colorMode": "value",
-            "graphMode": "area"
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 73,
-          "title": "Avoided redirects by reason",
-          "description": "quarantine = EWMA-unhealthy site skipped; negative_cache = recent failed probe remembered; host_busy = site already at 50% of MAX_INFLIGHT. Flat near 0 when avoidance is not active.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 0
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (reason) (rate(xrootd_openverify_redirects_avoided_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "{{reason}}"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 15,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "normal",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
-        },
-        {
-          "type": "timeseries",
-          "id": 74,
-          "title": "Per-site inflight busy",
-          "description": "This host already held 50% of MAX_INFLIGHT probe slots, so OpenVerify skipped it via tried= (not EWMA quarantine). Use the Site filter. Distinct from Verify queue timeout/full (global FIFO).",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 8
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (host, port) (rate(xrootd_openverify_host_busy_total{xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))",
-              "refId": "A",
-              "editorMode": "code",
-              "legendFormat": "{{host}}:{{port}}"
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 15,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "normal",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "lastNotNull",
-                "mean"
-              ],
-              "showLegend": true,
-              "sortBy": "Mean",
-              "sortDesc": true
-            },
-            "tooltip": {
-              "mode": "multi"
-            }
-          }
+          "expr": "sum by (reason) (rate(xrootd_openverify_redirects_avoided_total{xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "refId": "A",
+          "editorMode": "code",
+          "legendFormat": "{{reason}}"
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "showLegend": true,
+          "sortBy": "Mean",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 74,
+      "title": "Sites at their limit of parallel checks",
+      "description": "Destinations skipped because the site already held half of MAX_INFLIGHT. Uses the Site filter.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 81
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (host, port) (rate(xrootd_openverify_host_busy_total{xrootd_instance=~\"$instance\",host=~\"$site\"}[$rate_interval]))",
+          "refId": "A",
+          "editorMode": "code",
+          "legendFormat": "{{host}}:{{port}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "showLegend": true,
+          "sortBy": "Mean",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
     }
   ],
   "refresh": "30s",
@@ -4861,30 +2120,6 @@
         },
         "options": [],
         "sort": 1
-      },
-      {
-        "name": "delay_outcome",
-        "label": "Delay outcome",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "${datasource}"
-        },
-        "definition": "label_values(xrootd_openverify_redirect_delay_seconds_count{xrootd_instance=~\"$instance\"}, outcome)",
-        "query": {
-          "query": "label_values(xrootd_openverify_redirect_delay_seconds_count{xrootd_instance=~\"$instance\"}, outcome)",
-          "refId": "StandardVariableQuery"
-        },
-        "refresh": 2,
-        "includeAll": true,
-        "multi": true,
-        "allValue": ".*",
-        "current": {
-          "text": "All",
-          "value": "$__all"
-        },
-        "options": [],
-        "sort": 1
       }
     ]
   },
@@ -4896,7 +2131,7 @@
   "timezone": "",
   "title": "CMS XRootD OpenVerify",
   "uid": "openverify-cms-ops",
-  "version": 16,
+  "version": 17,
   "weekStart": "",
-  "description": "Read top to bottom: (1) query funnel — demand, Rucio vs cmsd vs transit vs stall; (2) Rucio path in order; (3) cmsd path in order. Later rows are destinations, plugin internals, curl pool, and site health. Hover a panel title for the metric."
+  "description": "Where the redirector sent each open, whether that was checked, and which sites fail. Queue, cache and timing panels are on the OpenVerify developer dashboard. Requests other than read opens are on the CMSD readiness dashboard."
 }

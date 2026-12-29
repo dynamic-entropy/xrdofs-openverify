@@ -20,14 +20,16 @@ const char* kEnvInstance = "XRD_OPENVERIFY_METRICS_INSTANCE";
 
 std::string PortLabelForMetrics(int port) { return port >= 0 ? std::to_string(port) : "none"; }
 
-std::string FailureMapKey(const std::string& source, const std::string& host, int port,
+const char* ProtocolLabel(bool davs) { return davs ? "davs" : "root"; }
+
+std::string FailureMapKey(const std::string& source, const std::string& host, int port, bool davs,
                           const std::string& reason) {
-    return source + '\x1e' + host + '\x1e' + PortLabelForMetrics(port) + '\x1e' + reason;
+    return source + '\x1e' + host + '\x1e' + PortLabelForMetrics(port) + '\x1e' + ProtocolLabel(davs) + '\x1e' + reason;
 }
 
-std::string ProbeMapKey(const std::string& source, const std::string& host, int port,
+std::string ProbeMapKey(const std::string& source, const std::string& host, int port, bool davs,
                         const std::string& result) {
-    return source + '\x1e' + host + '\x1e' + PortLabelForMetrics(port) + '\x1e' + result;
+    return source + '\x1e' + host + '\x1e' + PortLabelForMetrics(port) + '\x1e' + ProtocolLabel(davs) + '\x1e' + result;
 }
 
 std::string EscapeLabelValue(const std::string& in) {
@@ -159,7 +161,7 @@ void OpenVerifyMetrics::FlushLoop() {
 }
 
 OpenVerifyMetrics::PerFailureMetrics& OpenVerifyMetrics::EnsureFailure(const std::string& source,
-                                                                       const std::string& host, int port,
+                                                                       const std::string& host, int port, bool davs,
                                                                        const std::string& reason) {
     const std::string src = source.empty() ? std::string("unknown") : source;
     std::string h = host.empty() ? std::string("unknown") : host;
@@ -167,23 +169,24 @@ OpenVerifyMetrics::PerFailureMetrics& OpenVerifyMetrics::EnsureFailure(const std
 
     std::lock_guard<std::mutex> lock(m_failure_mtx);
     if (m_failures_by_target_reason.size() >= 4096 &&
-        !m_failures_by_target_reason.count(FailureMapKey(src, h, port, reason))) {
+        !m_failures_by_target_reason.count(FailureMapKey(src, h, port, davs, reason))) {
         h = "other";
     }
-    const std::string key = FailureMapKey(src, h, port, reason);
+    const std::string key = FailureMapKey(src, h, port, davs, reason);
     std::unique_ptr<PerFailureMetrics>& slot = m_failures_by_target_reason[key];
     if (!slot) {
         slot = std::make_unique<PerFailureMetrics>();
         slot->source_esc = EscapeLabelValue(src);
         slot->host_esc = EscapeLabelValue(h);
         slot->port_lbl = pl;
+        slot->protocol = ProtocolLabel(davs);
         slot->reason_esc = EscapeLabelValue(reason);
     }
     return *slot;
 }
 
 OpenVerifyMetrics::PerProbeMetrics& OpenVerifyMetrics::EnsureProbe(const std::string& source,
-                                                                   const std::string& host, int port,
+                                                                   const std::string& host, int port, bool davs,
                                                                    const std::string& result) {
     std::string src = source.empty() ? std::string("unknown") : source;
     std::string h = host.empty() ? std::string("unknown") : host;
@@ -192,16 +195,17 @@ OpenVerifyMetrics::PerProbeMetrics& OpenVerifyMetrics::EnsureProbe(const std::st
     {
         std::lock_guard<std::mutex> lock(m_probe_mtx);
         if (m_probes_by_target_result.size() >= 4096 &&
-            !m_probes_by_target_result.count(ProbeMapKey(src, h, port, res))) {
+            !m_probes_by_target_result.count(ProbeMapKey(src, h, port, davs, res))) {
             h = "other";
         }
-        const std::string key = ProbeMapKey(src, h, port, res);
+        const std::string key = ProbeMapKey(src, h, port, davs, res);
         std::unique_ptr<PerProbeMetrics>& slot = m_probes_by_target_result[key];
         if (!slot) {
             slot = std::make_unique<PerProbeMetrics>();
             slot->source_esc = EscapeLabelValue(src);
             slot->host_esc = EscapeLabelValue(h);
             slot->port_lbl = pl;
+            slot->protocol = ProtocolLabel(davs);
             slot->result_esc = EscapeLabelValue(res);
         }
         return *slot;
@@ -387,13 +391,13 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
         body << "xrootd_openverify_rucio_cmsd_compare_total{result=\"" << kCompareResults[i] << "\"" << lbl << "} "
              << m_rucio_cmsd_compare[i].load(std::memory_order_relaxed) << "\n";
     }
-    body << "# HELP xrootd_openverify_requests_total Requests other than read opens, forwarded to XRootD. "
+    body << "# HELP xrootd_openverify_requests_total Requests other than read opens, by who answered them. "
             "Series appear after the first request.\n"
             "# TYPE xrootd_openverify_requests_total counter\n";
     {
         static constexpr const char* kRequests[] = {"stat",  "locate",  "dirlist", "checksum", "statfs",
                                                     "xattr", "prepare", "plugin",  "modify",   "open_write"};
-        static constexpr const char* kResults[] = {"redirect", "stall", "ok", "enoent", "error"};
+        static constexpr const char* kResults[] = {"rucio", "redirect", "stall", "ok", "enoent", "error"};
         static_assert(std::size(kRequests) == static_cast<size_t>(OpenVerifyRequest::Count));
         static_assert(std::size(kResults) == static_cast<size_t>(OpenVerifyRequestResult::Count));
         for (size_t q = 0; q < std::size(kRequests); ++q) {
@@ -430,18 +434,23 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                  << m_open_outcome[i].load(std::memory_order_relaxed) << "\n";
         }
     }
-    body << "# HELP xrootd_openverify_checked_total Checked accepts in Rucio-first mode by route and bounded "
-            "namespace.\n"
-            "# TYPE xrootd_openverify_checked_total counter\n";
-    for (int d = 0; d < 2; ++d) {
-        for (size_t r = 0; r < std::size(kRoutes); ++r) {
-            for (size_t n = 0; n < std::size(kNamespaces); ++n) {
-                body << "xrootd_openverify_checked_total{route=\"" << kRoutes[r] << "\",protocol=\""
-                     << (d ? "davs" : "root") << "\",namespace=\"" << kNamespaces[n] << "\"" << lbl << "} "
-                     << m_checked[d][r][n].load(std::memory_order_relaxed) << "\n";
+    auto write_routes = [&](const char* name, const char* help, const auto& counts) {
+        body << "# HELP " << name << " " << help << "\n# TYPE " << name << " counter\n";
+        for (int d = 0; d < 2; ++d) {
+            for (size_t r = 0; r < std::size(kRoutes); ++r) {
+                for (size_t n = 0; n < std::size(kNamespaces); ++n) {
+                    body << name << "{route=\"" << kRoutes[r] << "\",protocol=\"" << ProtocolLabel(d)
+                         << "\",namespace=\"" << kNamespaces[n] << "\"" << lbl << "} "
+                         << counts[d][r][n].load(std::memory_order_relaxed) << "\n";
+                }
             }
         }
-    }
+    };
+    write_routes("xrootd_openverify_checked_total",
+                 "Checked accepts in Rucio-first mode by route and bounded namespace.", m_checked);
+    write_routes("xrootd_openverify_unverified_total",
+                 "Redirects sent without a successful check in Rucio-first mode by route and bounded namespace.",
+                 m_unverified);
     body << "# HELP xrootd_openverify_cmsd_fallback_total Terminal outcomes after Rucio fallback, including deliberate "
             "ignores.\n"
             "# TYPE xrootd_openverify_cmsd_fallback_total counter\n";
@@ -656,7 +665,8 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
             const PerFailureMetrics* e = kv.second.get();
             if (!e) continue;
             body << "xrootd_openverify_verify_failures_total{source=\"" << e->source_esc << "\",host=\""
-                 << e->host_esc << "\",port=\"" << e->port_lbl << "\",reason=\"" << e->reason_esc << "\"" << lbl
+                 << e->host_esc << "\",port=\"" << e->port_lbl << "\",protocol=\"" << e->protocol
+                 << "\",reason=\"" << e->reason_esc << "\"" << lbl
                  << "} " << e->count.load(std::memory_order_relaxed) << "\n";
         }
     }
@@ -670,7 +680,8 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
             const PerProbeMetrics* e = kv.second.get();
             if (!e) continue;
             body << "xrootd_openverify_verify_probes_total{source=\"" << e->source_esc << "\",host=\""
-                 << e->host_esc << "\",port=\"" << e->port_lbl << "\",result=\"" << e->result_esc << "\"" << lbl
+                 << e->host_esc << "\",port=\"" << e->port_lbl << "\",protocol=\"" << e->protocol
+                 << "\",result=\"" << e->result_esc << "\"" << lbl
                  << "} " << e->count.load(std::memory_order_relaxed) << "\n";
         }
     }
@@ -756,18 +767,19 @@ void OpenVerifyMetrics::RecordCacheHitNegative(double delay_seconds) {
     NoteUpdate();
 }
 
-void OpenVerifyMetrics::RecordVerifySuccess(const std::string& source, const std::string& host, int port) {
+void OpenVerifyMetrics::RecordVerifySuccess(const std::string& source, const std::string& host, int port,
+                                            bool davs) {
     m_verify_success.fetch_add(1, std::memory_order_relaxed);
-    EnsureProbe(source, host, port, "success").count.fetch_add(1, std::memory_order_relaxed);
+    EnsureProbe(source, host, port, davs, "success").count.fetch_add(1, std::memory_order_relaxed);
     NoteUpdate();
 }
 
-void OpenVerifyMetrics::RecordVerifyFailure(const std::string& source, const std::string& host, int port,
+void OpenVerifyMetrics::RecordVerifyFailure(const std::string& source, const std::string& host, int port, bool davs,
                                             const std::string& reason) {
     const std::string r = reason.empty() ? std::string("unknown") : reason;
     m_verify_failure.fetch_add(1, std::memory_order_relaxed);
-    EnsureFailure(source, host, port, r).count.fetch_add(1, std::memory_order_relaxed);
-    EnsureProbe(source, host, port, "failure").count.fetch_add(1, std::memory_order_relaxed);
+    EnsureFailure(source, host, port, davs, r).count.fetch_add(1, std::memory_order_relaxed);
+    EnsureProbe(source, host, port, davs, "failure").count.fetch_add(1, std::memory_order_relaxed);
     NoteUpdate();
 }
 
@@ -1072,9 +1084,11 @@ void OpenVerifyMetrics::RecordRouting(OpenVerifyRucioLookupResult reason, bool d
     const auto r = static_cast<size_t>(reason);
     if (r >= std::size(kFallbackReasons)) return;
     const bool direct = std::strcmp(terminal.source, "rucio") == 0;
-    if (terminal.record_accept && (direct || std::strcmp(terminal.source, "cmsd") == 0)) {
+    // After the last failed retry the client still gets the last cmsd redirect.
+    if (direct || std::strcmp(terminal.source, "cmsd") == 0 || terminal.record_retry_exhausted) {
         const int route = direct ? 0 : (reason == OpenVerifyRucioLookupResult::Skipped ? 2 : 1);
-        m_checked[davs][route][NamespaceIndex(lfn)].fetch_add(1, std::memory_order_relaxed);
+        auto& counts = terminal.record_accept ? m_checked : m_unverified;
+        counts[davs][route][NamespaceIndex(lfn)].fetch_add(1, std::memory_order_relaxed);
     }
     if (direct) {
         NoteUpdate();

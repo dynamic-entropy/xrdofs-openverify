@@ -54,6 +54,9 @@ bool IsCleartextBearerReject(const XrdCl::XRootDStatus& st) {
     return st.GetErrorMessage() == "openverify_cleartext_bearer";
 }
 
+// A check over http has the scheme in its key.
+bool KeyIsHttp(const std::string& key) { return key.rfind("https://", 0) == 0 || key.rfind("http://", 0) == 0; }
+
 void FinishVerifyHop(OpenVerifyMetrics::RedirectTimer& hop, const XrdCl::XRootDStatus& st) {
     const std::string& err = st.GetErrorMessage();
     if (err == "openverify_queue_timeout") {
@@ -256,10 +259,12 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                     m_metrics.RecordLocateLatency("rucio", rucio_s);
                 }
             }
-            m_metrics.RecordRucioLookup(RucioLookupResultLabel(listed.status), listed.skip_reason);
+            if (!m_locate_only) {
+                m_metrics.RecordRucioLookup(RucioLookupResultLabel(listed.status), listed.skip_reason);
+            }
         }
         if (listed.status == OpenVerifyRucioLookupResult::Ok) {
-            m_metrics.RecordRucioCandidates(listed.candidates.size());
+            if (!m_locate_only) m_metrics.RecordRucioCandidates(listed.candidates.size());
             IndexRucioHosts(listed.candidates, rucio_host_index);
             // Walk every Rucio PFN (no 3-cap).
             for (const auto& cand : listed.candidates) {
@@ -313,14 +318,14 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                             const auto st = open_verify(key, opaque, client, OpenVerifyTimeoutSeconds(), &final_host,
                                                         &final_port, &fail_stage);
                             if (st.IsOK()) {
-                                m_metrics.RecordVerifySuccess("rucio", hostStr, portVal);
+                                m_metrics.RecordVerifySuccess("rucio", hostStr, portVal, KeyIsHttp(key));
                                 m_host_reliability.RecordVerifySuccess(hostStr, portVal);
                                 // Store DS for metrics/cache completeness; do not rewrite Rucio redirect to it.
                                 m_cache.PutPositive(key, std::chrono::seconds(120), std::move(final_host), final_port);
                             } else {
                                 const std::string failure_reason =
                                     st.GetErrorMessage().empty() ? "openverify_failure" : st.GetErrorMessage();
-                                m_metrics.RecordVerifyFailure("rucio", hostStr, portVal, failure_reason);
+                                m_metrics.RecordVerifyFailure("rucio", hostStr, portVal, KeyIsHttp(key), failure_reason);
                                 if (debug) {
                                     LogOpenVerifyFail(m_log, "rucio", hostPort, failure_reason, pathStr, fail_stage);
                                 }
@@ -365,7 +370,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 }
 
                 if (accepted) {
-                    m_metrics.RecordRucioGeo(cand.geo);
+                    if (!m_locate_only) m_metrics.RecordRucioGeo(cand.geo);
                     if (fallback.trace) fallback.gateway = hostPort;
                     break;
                 }
@@ -516,13 +521,13 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                     const auto st = open_verify(key, verify_opaque, client, OpenVerifyTimeoutSeconds(), &final_host,
                                                 &final_port, &fail_stage);
                     if (st.IsOK()) {
-                        m_metrics.RecordVerifySuccess("cmsd", hostStr, portVal);
+                        m_metrics.RecordVerifySuccess("cmsd", hostStr, portVal, KeyIsHttp(key));
                         m_host_reliability.RecordVerifySuccess(hostStr, portVal);
                         m_cache.PutPositive(key, std::chrono::seconds(120), std::move(final_host), final_port);
                     } else {
                         const std::string failure_reason =
                             st.GetErrorMessage().empty() ? "openverify_failure" : st.GetErrorMessage();
-                        m_metrics.RecordVerifyFailure("cmsd", hostStr, portVal, failure_reason);
+                        m_metrics.RecordVerifyFailure("cmsd", hostStr, portVal, KeyIsHttp(key), failure_reason);
                         if (debug) {
                             LogOpenVerifyFail(m_log, "cmsd", hostPort, failure_reason, pathStr, fail_stage);
                         }

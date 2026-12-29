@@ -169,6 +169,10 @@ void Test_UnverifiedPassthroughIsNotAnAccept() {
     metrics.RecordRucioGeo(OpenVerifyGeoLevel::NotRanked);
     metrics.RecordRequest(OpenVerifyRequest::Stat, OpenVerifyRequestResult::Redirect, "/store/user/a/b");
     metrics.RecordRequest(OpenVerifyRequest::Stat, OpenVerifyRequestResult::Redirect, "/store/user/c");
+    metrics.RecordRequest(OpenVerifyRequest::Stat, OpenVerifyRequestResult::Rucio, "/store/mc/d");
+    metrics.RecordVerifySuccess("rucio", "gw.example", 443, true);
+    metrics.RecordVerifySuccess("rucio", "gw.example", 443, false);
+    metrics.RecordVerifyFailure("rucio", "gw.example", 443, true, "tls_error");
     metrics.RecordRequest(OpenVerifyRequest::OpenWrite, OpenVerifyRequestResult::Error, "/store/username");
     metrics.RecordRucioCmsdCompare("same_domain");
 
@@ -178,6 +182,13 @@ void Test_UnverifiedPassthroughIsNotAnAccept() {
            "requests are counted by type, result and namespace");
     Expect(SampleValue(body, requests + "\"open_write\",result=\"error\",namespace=\"other\"") == 1,
            "namespace matches whole path components");
+    Expect(SampleValue(body, requests + "\"stat\",result=\"rucio\",namespace=\"/store/mc\"") == 1,
+           "stat answered from Rucio is not a cmsd redirect");
+    const std::string gateway = "{source=\"rucio\",host=\"gw.example\",port=\"443\",protocol=\"";
+    Expect(SampleValue(body, "xrootd_openverify_verify_probes_total" + gateway + "davs\",result=\"success\"") == 1 &&
+               SampleValue(body, "xrootd_openverify_verify_probes_total" + gateway + "root\",result=\"success\"") == 1 &&
+               SampleValue(body, "xrootd_openverify_verify_failures_total" + gateway + "davs\",reason=\"tls_error\"") == 1,
+           "checks of one port are split by protocol");
     Expect(!HasSample(body, requests + "\"locate\""), "no series before the first request");
     Expect(SampleValue(body, "xrootd_openverify_rucio_cmsd_compare_total{result=\"same_domain\"") == 1 &&
                HasSample(body, "xrootd_openverify_rucio_cmsd_compare_total{result=\"overlap\""),

@@ -260,7 +260,11 @@ bool OpenVerifyFileSystem::LocateForHttp(const char* path, XrdOucErrInfo& eInfo,
 
 int OpenVerifyFileSystem::stat(const char* Name, struct stat* buf, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                const char* opaque) {
-    if (LocateForHttp(Name, eInfo, client, opaque)) return Count(OpenVerifyRequest::Stat, Name, SFS_REDIRECT, eInfo);
+    if (LocateForHttp(Name, eInfo, client, opaque)) {
+        m_metrics.RecordRequest(OpenVerifyRequest::Stat, OpenVerifyRequestResult::Rucio,
+                                OpenVerifyUrl::CmsLfnFromPath(Name));
+        return SFS_REDIRECT;
+    }
     const int rc = m_next_sfs->stat(Name, buf, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Stat, Name, rc, eInfo);
 }

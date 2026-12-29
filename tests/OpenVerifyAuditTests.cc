@@ -245,6 +245,8 @@ int main(int argc, char** argv) {
         sample(R"(rucio_empty_total{cause="http_404",protocol="root")", 6);
         sample(R"(checked_total{route="rucio",protocol="root",namespace="/store/data")", 1);
         sample(R"(checked_total{route="cmsd",protocol="root",namespace="/store/data")", 1);
+        // One unverified pass-through and one open that ran out of retries.
+        sample(R"(unverified_total{route="cmsd",protocol="root",namespace="/store/data")", 2);
         sample(R"(audit_records_total{result="written")", enabled ? 82 + skipped : 0);
         sample(R"(audit_records_total{result="failed")", enabled ? 1 + 2 * exhaustive : 0);
         Check(body.find("SECRET") == std::string::npos, "no filename in labels");

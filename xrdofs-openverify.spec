@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.19
+Version:        0.5.20
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,12 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.20-1
+- Count redirects sent without a successful check in unverified_total, by route, protocol and namespace.
+- Count HEAD and PROPFIND answered from Rucio as result="rucio" in requests_total, not as Rucio lookups of opens.
+- Add the protocol label to verify_probes_total and verify_failures_total.
+- Correct the Grafana dashboards and remove duplicate panels.
+
 * Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.19-1
 - Check HTTPS copies with one byte range per request. XrdClHttp rejects valid multipart replies from dCache.
 - Redirect HEAD and PROPFIND from HTTP clients to a checked Rucio copy, as for GET.

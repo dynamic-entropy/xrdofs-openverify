@@ -57,8 +57,9 @@ enum class OpenVerifyRequest : int {
     OpenWrite,
     Count
 };
+// Rucio is a redirect to a checked Rucio copy, Redirect one that XRootD returned.
 // Enoent is separate from Error: XRootD may answer it with a static redirect.
-enum class OpenVerifyRequestResult : int { Redirect, Stall, Ok, Enoent, Error, Count };
+enum class OpenVerifyRequestResult : int { Rucio, Redirect, Stall, Ok, Enoent, Error, Count };
 
 // In-memory counters for OpenVerify cache / verify runs; optional text file mirror (Prometheus text format).
 //
@@ -146,10 +147,11 @@ class OpenVerifyMetrics {
     void RecordCacheHitNegative(double delay_seconds = -1);
     // After a cache miss, open_verify succeeded against this locate hop.
     // source is the locate path: "rucio" or "cmsd".
-    void RecordVerifySuccess(const std::string& source, const std::string& host, int port);
+    void RecordVerifySuccess(const std::string& source, const std::string& host, int port, bool davs);
     // After a cache miss, open_verify failed; reason is a stable snake_case label (e.g. permission_denied).
     // source is the locate path: "rucio" or "cmsd".
-    void RecordVerifyFailure(const std::string& source, const std::string& host, int port, const std::string& reason);
+    void RecordVerifyFailure(const std::string& source, const std::string& host, int port, bool davs,
+                             const std::string& reason);
     // Queue admission outcomes around main semaphore acquisition.
     void RecordQueueAdmissionAdmitted();
     void RecordQueueAdmissionFull();
@@ -279,6 +281,7 @@ class OpenVerifyMetrics {
         std::string source_esc;
         std::string host_esc;
         std::string port_lbl;
+        const char* protocol;
         std::string reason_esc;
         std::atomic<uint64_t> count{0};
     };
@@ -295,17 +298,18 @@ class OpenVerifyMetrics {
         std::atomic<uint64_t> sum_micros{0};
     };
 
-    PerFailureMetrics& EnsureFailure(const std::string& source, const std::string& host, int port,
+    PerFailureMetrics& EnsureFailure(const std::string& source, const std::string& host, int port, bool davs,
                                      const std::string& reason);
 
     struct PerProbeMetrics {
         std::string source_esc;
         std::string host_esc;
         std::string port_lbl;
+        const char* protocol;
         std::string result_esc;
         std::atomic<uint64_t> count{0};
     };
-    PerProbeMetrics& EnsureProbe(const std::string& source, const std::string& host, int port,
+    PerProbeMetrics& EnsureProbe(const std::string& source, const std::string& host, int port, bool davs,
                                  const std::string& result);
     void RecordRedirectDelay(double seconds, DelayOutcome outcome);
     static void ObserveHistogram(DelayHistogram& h, double seconds);
@@ -359,6 +363,7 @@ class OpenVerifyMetrics {
                                     [static_cast<int>(OpenVerifyRequestResult::Count)][std::size(kNamespaces)]{};
     static constexpr const char* kRoutes[] = {"rucio", "cmsd", "ignored"};
     std::atomic<uint64_t> m_checked[2][std::size(kRoutes)][std::size(kNamespaces)]{};
+    std::atomic<uint64_t> m_unverified[2][std::size(kRoutes)][std::size(kNamespaces)]{};
     // Fixed label sets only. The first two outcomes are verified and cache recoveries.
     static constexpr const char* kFallbackOutcomes[] = {"cmsd_verified", "cmsd_cache", "cmsd_unverified",
                                                         "stall",         "cmsd_error", "retry_exhausted",
