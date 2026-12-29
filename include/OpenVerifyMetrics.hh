@@ -121,6 +121,7 @@ class OpenVerifyMetrics {
         Avoided,
         QueueTimeout,  // FIFO wait hit QUEUE_TIMEOUT; open_verify never ran
         QueueFull,     // wait queue full; open_verify never ran
+        CmsdLimit,     // cmsd already at MAX_INFLIGHT_CMSD; open_verify never ran
         HostBusy,      // host already at 50% of MAX_INFLIGHT; skipped via tried=
         Passthrough,   // SKIP_PREFIX or unparsed redirect; no verify
         Count
@@ -154,6 +155,7 @@ class OpenVerifyMetrics {
     void RecordQueueAdmissionFull();
     void RecordQueueAdmissionTimeout();
     void RecordQueueAdmissionHostBusy();
+    void RecordQueueAdmissionCmsdLimit();
     // Leader rejected because this host:port already held the per-host inflight cap.
     void RecordHostBusy(const std::string& host, int port);
     // FIFO wait before a verify slot (leaders only). timed_out=true when wait hit QUEUE_TIMEOUT.
@@ -171,7 +173,7 @@ class OpenVerifyMetrics {
     // Wall time for a verify miss path after single-flight returns (counters already recorded).
     // Only for paths that reached open_verify (or shared a leader that did).
     void RecordRedirectVerifyFinished(bool success, double delay_seconds);
-    // Miss path ended in FIFO reject before open_verify. kind: queue_timeout | queue_full.
+    // Miss path ended in FIFO reject before open_verify. kind: queue_timeout | queue_full | cmsd_limit.
     void RecordRedirectQueueRejected(const std::string& kind, double delay_seconds);
 
     // cmsd returned SFS_STALL (rc > 0 seconds). Passed through to the client/bridge.
@@ -257,7 +259,7 @@ class OpenVerifyMetrics {
         void CacheHitNegative(bool count_as_avoided);
         void Avoided(const std::string& reason);
         void VerifyFinished(bool success);
-        // kind: queue_timeout | queue_full (must match SingleFlight error messages without prefix).
+        // kind: queue_timeout | queue_full | cmsd_limit (must match SingleFlight error messages without prefix).
         void QueueRejected(const std::string& kind);
         // Static xrootd.redirect fallback or SKIP_PREFIX: return redirect unchanged.
         void Passthrough();
@@ -333,6 +335,7 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_queue_full{0};
     std::atomic<uint64_t> m_queue_timeout{0};
     std::atomic<uint64_t> m_queue_host_busy{0};
+    std::atomic<uint64_t> m_queue_cmsd_limit{0};
     std::atomic<uint64_t> m_singleflight_leader{0};
     std::atomic<uint64_t> m_singleflight_follower{0};
     std::atomic<uint64_t> m_redirects_handled{0};

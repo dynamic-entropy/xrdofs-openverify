@@ -27,6 +27,9 @@ OpenVerifySingleFlight::OpenVerifySingleFlight(OpenVerifyMetrics& metrics)
       m_host_limit(std::min(m_main_limit,
                             ReadIntEnvOrDefault("XRD_OPENVERIFY_MAX_INFLIGHT_PER_HOST",
                                                 std::max(1, m_main_limit / 2)))),
+      m_cmsd_limit(std::min(m_main_limit,
+                            ReadIntEnvOrDefault("XRD_OPENVERIFY_MAX_INFLIGHT_CMSD",
+                                                std::max(1, m_main_limit / 2)))),
       m_wait_limit(ReadIntEnvOrDefault("XRD_OPENVERIFY_MAX_WAITERS", 128)),
       m_queue_timeout(std::chrono::milliseconds(OpenVerifyQueueTimeoutMs())),
       m_metrics(metrics) {}
@@ -59,7 +62,7 @@ XrdCl::XRootDStatus OpenVerifySingleFlight::HostBusyStatus() const {
 }
 
 XrdCl::XRootDStatus OpenVerifySingleFlight::Run(const std::string& key, const std::string& host, int port,
-                                                const std::function<XrdCl::XRootDStatus()>& fn) {
+                                                const std::function<XrdCl::XRootDStatus()>& fn, Source source) {
     const std::string host_key = HostPortKey(host, port);
     const size_t host_cap = static_cast<size_t>(m_host_limit);
 
@@ -101,6 +104,22 @@ XrdCl::XRootDStatus OpenVerifySingleFlight::Run(const std::string& key, const st
             m_metrics.RecordHostBusy(host, port);
             return finish_leader(HostBusyStatus());
         };
+
+        // Held until this leader returns, on every path below.
+        struct CmsdLeader {
+            std::atomic<int>* count{nullptr};
+            ~CmsdLeader() {
+                if (count) count->fetch_sub(1);
+            }
+        } cmsd_leader;
+        if (source == Source::Cmsd) {
+            cmsd_leader.count = &m_cmsd_leaders;
+            if (m_cmsd_leaders.fetch_add(1) >= m_cmsd_limit) {
+                m_metrics.RecordQueueAdmissionCmsdLimit();
+                return finish_leader(
+                    XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errThresholdExceeded, 0, "openverify_cmsd_limit"});
+            }
+        }
 
         // total number of requests allowed to run concurrently
         const size_t cap = static_cast<size_t>(m_main_limit);

@@ -54,7 +54,7 @@ once a host has a verify outcome recorded).
 
 - `xrootd_openverify_cache_lookups_total` (`miss` | `hit_positive` | `hit_negative`)
 - `xrootd_openverify_runs_total` (`success` | `failure`)
-- `xrootd_openverify_queue_admissions_total` (`admitted` | `queue_full` | `queue_timeout` | `host_busy`)
+- `xrootd_openverify_queue_admissions_total` (`admitted` | `queue_full` | `queue_timeout` | `host_busy` | `cmsd_limit`)
 - `xrootd_openverify_singleflight_requests_total` (`leader` | `follower`)
 - `xrootd_openverify_redirects_handled_total`
 - `xrootd_openverify_redirects_avoided_total` (`quarantine` | `negative_cache` | `host_busy`)
@@ -107,7 +107,7 @@ Same meanings as before:
 |--------|--------|---------|
 | `cache_lookups_total` | `result` | Cache consult on redirect |
 | `runs_total` | `result` | Actual `open_verify` after miss |
-| `queue_admissions_total` | `result` | Inflight queue gate (`admitted` \| `queue_full` \| `queue_timeout` \| `host_busy`) |
+| `queue_admissions_total` | `result` | Inflight queue gate (`admitted` \| `queue_full` \| `queue_timeout` \| `host_busy` \| `cmsd_limit`, 0.5.18+) |
 | `host_busy_total` | `host`,`port` | Leader rejected: this host already held 50% of `MAX_INFLIGHT` |
 | `singleflight_requests_total` | `role` | Leader runs verify; follower waits |
 | `verify_failures_total` | `source`,`host`,`port`,`reason` | Failed verifies by locate path (`rucio`\|`cmsd`) and target |
@@ -275,7 +275,7 @@ clamp_min(sum(rate(xrootd_openverify_accepted_total[5m])), 1e-9)
 | `redirects_handled_total` | (instance) | Every `SFS_REDIRECT` seen |
 | `redirects_avoided_total` | `reason=quarantine\|negative_cache\|host_busy` | Target skipped via `tried=` before client follow |
 
-`queue_timeout` / `queue_full` do **not** add the site to `tried=` and do not
+`queue_timeout` / `queue_full` / `cmsd_limit` do **not** add the site to `tried=` and do not
 touch EWMA / negative cache; the plugin passes through the current redirect
 without a retry. One rejected redirect counts once in `queue_admissions_total`
 (twice before 0.5.15). `host_busy` **does** add the host to `tried=` (this site is
@@ -285,6 +285,12 @@ FIFO wait defaults to **twice** `XRD_OPENVERIFY_VERIFY_TIMEOUT` (30s when the
 probe timeout is 15s). Override with `XRD_OPENVERIFY_QUEUE_TIMEOUT_MS`. Per-host
 inflight cap defaults to 50% of `XRD_OPENVERIFY_MAX_INFLIGHT` (override
 `XRD_OPENVERIFY_MAX_INFLIGHT_PER_HOST`).
+
+Checks of cmsd redirects have their own limit from 0.5.18, 50% of
+`XRD_OPENVERIFY_MAX_INFLIGHT` by default (override
+`XRD_OPENVERIFY_MAX_INFLIGHT_CMSD`). It counts waiting and running checks. cmsd
+redirects beyond it go to the client unverified as `cmsd_limit`, so slow
+regional redirectors cannot take the slots that Rucio redirects need.
 
 Avoidance rate ≈  
 `rate(redirects_avoided_total) / rate(redirects_handled_total)`.
@@ -303,11 +309,11 @@ On the miss path this total includes FIFO queue wait + `open_verify` RTT.
 | `redirect_delay_seconds_count` | `outcome` |
 
 `outcome` ∈ `cache_hit_positive` | `cache_hit_negative` | `verify_success` |
-`verify_failure` | `avoided` | `queue_timeout` | `queue_full` | `host_busy` |
+`verify_failure` | `avoided` | `queue_timeout` | `queue_full` | `cmsd_limit` | `host_busy` |
 `passthrough`
 (static `xrootd.redirect` fallback such as transit; no verify).
 
-FIFO rejects (`queue_timeout` / `queue_full`) never ran `open_verify` — they are
+Capacity rejects (`queue_timeout` / `queue_full` / `cmsd_limit`) never ran `open_verify` — they are
 **not** counted in `runs_total` or `verify_failures_total`. `host_busy` is also
 not a verify failure; it is a per-site inflight-cap skip (`tried=`). Do not read
 `outcome=verify_failure` delay as including capacity waits.
@@ -324,7 +330,7 @@ Leaders only (followers coalesce on the in-flight key and are not timed here).
 | `queue_wait_seconds_*` | `result=admitted\|timeout` | Time waiting for a FIFO verify slot |
 | `verify_rtt_seconds_*` | `result=success\|failure` | Wall time inside `open_verify` after admission |
 
-`queue_full` immediate rejects do not record a queue-wait sample. Same bucket
+`queue_full` and `cmsd_limit` immediate rejects do not record a queue-wait sample. Same bucket
 bounds as `redirect_delay_seconds`.
 
 ```promql
@@ -534,5 +540,5 @@ In observe:
   signal, not “bad redirects saved”
 - Fail-safe still trips from those forecast quarantines (`failsafe_active`);
   clients are already not skipped in observe
-- Miss-path delay outcomes include `queue_timeout` / `queue_full` / `host_busy`
+- Miss-path delay outcomes include `queue_timeout` / `queue_full` / `cmsd_limit` / `host_busy`
   when the FIFO or per-host cap rejects before verify

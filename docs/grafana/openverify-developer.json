@@ -340,7 +340,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(xrootd_openverify_queue_admissions_total{result=~\"queue_timeout|queue_full\",xrootd_instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "sum(rate(xrootd_openverify_queue_admissions_total{result=~\"queue_timeout|queue_full|cmsd_limit\",xrootd_instance=~\"$instance\"}[$__rate_interval]))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -376,7 +376,7 @@
         "colorMode": "value",
         "graphMode": "area"
       },
-      "description": "Leaders rejected by the global FIFO before open_verify (queue_timeout + queue_full). host_busy is a separate per-site cap (see Host inflight busy)."
+      "description": "Leaders rejected before open_verify (queue_timeout + queue_full + cmsd_limit). host_busy is a separate per-site cap (see Host inflight busy)."
     },
     {
       "id": 10,
@@ -585,7 +585,7 @@
           "mode": "multi"
         }
       },
-      "description": "Leaders: admitted / queue_timeout / queue_full / host_busy. queue_timeout is global FIFO wait; host_busy is the per-site 50% inflight cap."
+      "description": "Leaders: admitted / queue_timeout / queue_full / cmsd_limit / host_busy. queue_timeout is global FIFO wait; cmsd_limit is the cap on cmsd checks (0.5.18+); host_busy is the per-site 50% inflight cap."
     },
     {
       "id": 15,

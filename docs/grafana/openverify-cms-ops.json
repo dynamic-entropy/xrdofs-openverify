@@ -2808,7 +2808,7 @@
           "type": "stat",
           "id": 12,
           "title": "Queue rejects / s",
-          "description": "Global FIFO: queue full or waited too long. These redirects go to the client unverified and do not add the site to tried=. Per-site inflight cap is host_busy (see Per-site inflight busy).",
+          "description": "Queue full, waited too long, or cmsd checks at their own limit (cmsd_limit, 0.5.18+). These redirects go to the client unverified and do not add the site to tried=. Per-site inflight cap is host_busy (see Per-site inflight busy).",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2825,7 +2825,7 @@
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "sum(rate(xrootd_openverify_queue_admissions_total{result=~\"queue_timeout|queue_full\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
+              "expr": "sum(rate(xrootd_openverify_queue_admissions_total{result=~\"queue_timeout|queue_full|cmsd_limit\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
               "refId": "A",
               "editorMode": "code",
               "instant": true
@@ -3188,7 +3188,7 @@
           "type": "timeseries",
           "id": 22,
           "title": "Verify queue",
-          "description": "admitted = got a probe slot; queue_timeout / queue_full = global FIFO (passed through unverified, not tried=); host_busy = this site already at 50% of MAX_INFLIGHT (skipped via tried=).",
+          "description": "admitted = got a probe slot; queue_timeout / queue_full = global FIFO (passed through unverified, not tried=); cmsd_limit = cmsd checks at their own limit, also passed through (0.5.18+); host_busy = this site already at 50% of MAX_INFLIGHT (skipped via tried=).",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

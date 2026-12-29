@@ -160,6 +160,85 @@ void Test_HostInflightCapRejectsBusyAndAllowsOtherHost() {
     Expect(a2.get().IsOK(), "siteA leader 2 should succeed");
 }
 
+void Test_CmsdLimitLeavesSlotsForRucio() {
+    using Source = OpenVerifySingleFlight::Source;
+    setenv("XRD_OPENVERIFY_MAX_INFLIGHT", "4", 1);
+    setenv("XRD_OPENVERIFY_MAX_WAITERS", "8", 1);
+    setenv("XRD_OPENVERIFY_QUEUE_TIMEOUT_MS", "2000", 1);
+    unsetenv("XRD_OPENVERIFY_MAX_INFLIGHT_PER_HOST");
+    unsetenv("XRD_OPENVERIFY_MAX_INFLIGHT_CMSD");  // default 50% of 4 → 2
+    OpenVerifyMetrics metrics;
+    OpenVerifySingleFlight sf(metrics);
+
+    std::promise<void> release;
+    std::shared_future<void> release_signal(release.get_future());
+    auto hold = [&](const std::string& key, const std::string& host, std::promise<void>& entered) {
+        return std::async(std::launch::async, [&sf, &entered, release_signal, key, host]() {
+            return sf.Run(key, host, 1094, [&]() {
+                entered.set_value();
+                release_signal.wait();
+                return XrdCl::XRootDStatus{};
+            }, Source::Cmsd);
+        });
+    };
+    std::promise<void> in1, in2;
+    auto c1 = hold("c1", "regionalA", in1);
+    auto c2 = hold("c2", "regionalB", in2);
+    in1.get_future().wait();
+    in2.get_future().wait();
+
+    const auto ok = []() { return XrdCl::XRootDStatus{}; };
+    const auto r3 = sf.Run("c3", "regionalC", 1094, ok, Source::Cmsd);
+    Expect(!r3.IsOK() && r3.GetErrorMessage() == "openverify_cmsd_limit", "third cmsd probe should hit the cmsd limit");
+    Expect(sf.Run("r1", "siteA", 1094, ok, Source::Rucio).IsOK(), "Rucio should still get a slot at the cmsd limit");
+
+    release.set_value();
+    Expect(c1.get().IsOK() && c2.get().IsOK(), "admitted cmsd probes should succeed");
+    // Finished and rejected leaders must both give their place back.
+    for (int i = 0; i < 4; ++i) {
+        Expect(sf.Run("c4", "regionalA", 1094, ok, Source::Cmsd).IsOK(), "cmsd places should be free again");
+    }
+}
+
+void Test_WaitingCmsdLeadersCountTowardsLimit() {
+    using Source = OpenVerifySingleFlight::Source;
+    setenv("XRD_OPENVERIFY_MAX_INFLIGHT", "2", 1);
+    setenv("XRD_OPENVERIFY_MAX_INFLIGHT_PER_HOST", "2", 1);
+    setenv("XRD_OPENVERIFY_MAX_WAITERS", "8", 1);
+    setenv("XRD_OPENVERIFY_QUEUE_TIMEOUT_MS", "300", 1);
+    unsetenv("XRD_OPENVERIFY_MAX_INFLIGHT_CMSD");  // default 50% of 2 → 1
+    OpenVerifyMetrics metrics;
+    OpenVerifySingleFlight sf(metrics);
+
+    std::promise<void> release, in1, in2;
+    std::shared_future<void> release_signal(release.get_future());
+    auto rucio = [&](const std::string& key, std::promise<void>& entered) {
+        return std::async(std::launch::async, [&sf, &entered, release_signal, key]() {
+            return sf.Run(key, "site", 1094, [&]() {
+                entered.set_value();
+                release_signal.wait();
+                return XrdCl::XRootDStatus{};
+            });
+        });
+    };
+    auto r1 = rucio("r1", in1);
+    auto r2 = rucio("r2", in2);
+    in1.get_future().wait();
+    in2.get_future().wait();
+
+    const auto ok = []() { return XrdCl::XRootDStatus{}; };
+    auto waiting = std::async(std::launch::async, [&]() { return sf.Run("c1", "regionalA", 1094, ok, Source::Cmsd); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const auto over = sf.Run("c2", "regionalB", 1094, ok, Source::Cmsd);
+    Expect(!over.IsOK() && over.GetErrorMessage() == "openverify_cmsd_limit", "a waiting cmsd probe should use the limit");
+    Expect(waiting.get().GetErrorMessage() == "openverify_queue_timeout", "the waiting cmsd probe should time out");
+
+    release.set_value();
+    Expect(r1.get().IsOK() && r2.get().IsOK(), "Rucio probes should succeed");
+    Expect(sf.Run("c3", "regionalA", 1094, ok, Source::Cmsd).IsOK(), "a timed-out cmsd probe should free its place");
+    unsetenv("XRD_OPENVERIFY_MAX_INFLIGHT_PER_HOST");
+}
+
 void Test_FollowerTimeoutIsNotQueuePassThrough() {
     // Follower bound is the queue timeout plus 4 * VERIFY_TIMEOUT seconds.
     setenv("XRD_OPENVERIFY_MAX_INFLIGHT", "4", 1);
@@ -197,6 +276,8 @@ int main() {
     Test_WaitSlotReleasedAfterQueueTimeout();
     Test_WaitSlotReleasedOnWaitToInFlightTransition();
     Test_HostInflightCapRejectsBusyAndAllowsOtherHost();
+    Test_CmsdLimitLeavesSlotsForRucio();
+    Test_WaitingCmsdLeadersCountTowardsLimit();
     Test_FollowerTimeoutIsNotQueuePassThrough();
 
     if (g_failures) {

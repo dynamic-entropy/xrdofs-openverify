@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -15,6 +16,9 @@
 
 class OpenVerifySingleFlight {
    public:
+    // How the redirect target was located.
+    enum class Source { Rucio, Cmsd };
+
     explicit OpenVerifySingleFlight(OpenVerifyMetrics& metrics);
     OpenVerifySingleFlight(const OpenVerifySingleFlight&) = delete;
     OpenVerifySingleFlight& operator=(const OpenVerifySingleFlight&) = delete;
@@ -22,8 +26,10 @@ class OpenVerifySingleFlight {
     // Runs `fn` once per key while in-flight; concurrent callers wait and receive the same result.
     // `host`/`port` identify the redirect target for the per-host inflight cap
     // (50% of XRD_OPENVERIFY_MAX_INFLIGHT by default).
+    // Cmsd leaders beyond XRD_OPENVERIFY_MAX_INFLIGHT_CMSD are rejected at once with
+    // openverify_cmsd_limit, so slow regional redirectors cannot take every slot from Rucio.
     XrdCl::XRootDStatus Run(const std::string& key, const std::string& host, int port,
-                            const std::function<XrdCl::XRootDStatus()>& fn);
+                            const std::function<XrdCl::XRootDStatus()>& fn, Source source = Source::Rucio);
 
    private:
     struct InFlight {
@@ -49,6 +55,9 @@ class OpenVerifySingleFlight {
     const int m_main_limit;
     // Max concurrent admitted leaders per host:port (default 50% of m_main_limit).
     const int m_host_limit;
+    // Max cmsd leaders, waiting or running (default 50% of m_main_limit). Counting the
+    // waiting ones keeps them from holding up Rucio leaders at the head of the FIFO.
+    const int m_cmsd_limit;
     // Maximum leaders allowed to wait in the FIFO backlog (XRD_OPENVERIFY_MAX_WAITERS).
     const int m_wait_limit;
 
@@ -59,6 +68,7 @@ class OpenVerifySingleFlight {
     std::list<FifoWaitTag*> m_fifo;
     size_t m_active{0};
     std::unordered_map<std::string, size_t> m_host_active;
+    std::atomic<int> m_cmsd_leaders{0};
 
     OpenVerifyMetrics& m_metrics;
 

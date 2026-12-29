@@ -63,6 +63,8 @@ const char* DelayOutcomeLabel(OpenVerifyMetrics::DelayOutcome o) {
             return "queue_timeout";
         case OpenVerifyMetrics::DelayOutcome::QueueFull:
             return "queue_full";
+        case OpenVerifyMetrics::DelayOutcome::CmsdLimit:
+            return "cmsd_limit";
         case OpenVerifyMetrics::DelayOutcome::HostBusy:
             return "host_busy";
         case OpenVerifyMetrics::DelayOutcome::Passthrough:
@@ -235,6 +237,8 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
          << lbl << "} " << m_queue_timeout.load(std::memory_order_relaxed) << "\n"
             "xrootd_openverify_queue_admissions_total{result=\"host_busy\""
          << lbl << "} " << m_queue_host_busy.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_queue_admissions_total{result=\"cmsd_limit\""
+         << lbl << "} " << m_queue_cmsd_limit.load(std::memory_order_relaxed) << "\n"
             "# HELP xrootd_openverify_singleflight_requests_total Single-flight requests split by role.\n"
             "# TYPE xrootd_openverify_singleflight_requests_total counter\n"
             "xrootd_openverify_singleflight_requests_total{role=\"leader\""
@@ -616,7 +620,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
 
     emit_labeled_delay_hist(
         "xrootd_openverify_queue_wait_seconds",
-        "FIFO wait for a verify slot (leaders only; excludes queue_full immediate rejects).", "result", "admitted",
+        "FIFO wait for a verify slot (leaders only; excludes queue_full and cmsd_limit immediate rejects).", "result", "admitted",
         m_queue_wait_admitted, "timeout", m_queue_wait_timeout);
     emit_labeled_delay_hist("xrootd_openverify_verify_rtt_seconds",
                             "open_verify wall time after FIFO admission (excludes queue wait).", "result", "success",
@@ -787,6 +791,11 @@ void OpenVerifyMetrics::RecordQueueAdmissionHostBusy() {
     NoteUpdate();
 }
 
+void OpenVerifyMetrics::RecordQueueAdmissionCmsdLimit() {
+    m_queue_cmsd_limit.fetch_add(1, std::memory_order_relaxed);
+    NoteUpdate();
+}
+
 void OpenVerifyMetrics::RecordHostBusy(const std::string& host, int port) {
     std::string h = host.empty() ? std::string("unknown") : host;
     const std::string pl = PortLabelForMetrics(port);
@@ -854,6 +863,8 @@ void OpenVerifyMetrics::RecordRedirectVerifyFinished(bool success, double delay_
 void OpenVerifyMetrics::RecordRedirectQueueRejected(const std::string& kind, double delay_seconds) {
     if (kind == "queue_full") {
         RecordRedirectDelay(delay_seconds, DelayOutcome::QueueFull);
+    } else if (kind == "cmsd_limit") {
+        RecordRedirectDelay(delay_seconds, DelayOutcome::CmsdLimit);
     } else {
         // Default / "queue_timeout"
         RecordRedirectDelay(delay_seconds, DelayOutcome::QueueTimeout);

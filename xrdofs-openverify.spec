@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.17
+Version:        0.5.18
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,11 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.18-1
+- Limit checks of cmsd redirects to half of MAX_INFLIGHT (XRD_OPENVERIFY_MAX_INFLIGHT_CMSD).
+  cmsd redirects beyond it go to the client unverified and count as cmsd_limit.
+  Slow regional redirectors no longer take every slot from Rucio redirects.
+
 * Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.17-1
 - Count requests other than read opens in requests_total, by type, result and namespace.
 - Record the data server behind each cmsd recovery in the audit and the trace.

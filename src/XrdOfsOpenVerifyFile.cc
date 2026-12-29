@@ -46,7 +46,8 @@ std::chrono::seconds JitteredNegativeTTL(int base_s, float fraction = 0.2f) {
 
 bool IsQueueCapacityReject(const XrdCl::XRootDStatus& st) {
     const std::string& e = st.GetErrorMessage();
-    return e == "openverify_queue_timeout" || e == "openverify_queue_full";
+    return e == "openverify_queue_timeout" || e == "openverify_queue_full" ||
+           e == "openverify_cmsd_limit";
 }
 
 bool IsCleartextBearerReject(const XrdCl::XRootDStatus& st) {
@@ -59,6 +60,8 @@ void FinishVerifyHop(OpenVerifyMetrics::RedirectTimer& hop, const XrdCl::XRootDS
         hop.QueueRejected("queue_timeout");
     } else if (err == "openverify_queue_full") {
         hop.QueueRejected("queue_full");
+    } else if (err == "openverify_cmsd_limit") {
+        hop.QueueRejected("cmsd_limit");
     } else if (err == "openverify_host_busy") {
         hop.Avoided("host_busy");
     } else {
@@ -520,7 +523,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                         }
                     }
                     return st;
-                });
+                }, OpenVerifySingleFlight::Source::Cmsd);
 
                 FinishVerifyHop(hop, verify_result);
                 if (verify_result.IsOK()) {
@@ -533,7 +536,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                     noteCmsdServer(after.final_host, after.final_port);
                     MaybeRewriteRedirectToFinalServer(error, direct_same_path, after.final_host, after.final_port);
                 } else if (IsQueueCapacityReject(verify_result)) {
-                    // Global FIFO congestion: do not tried= / EWMA this site. Pass through
+                    // FIFO congestion or cmsd limit: do not tried= / EWMA this site. Pass through
                     // the current cmsd redirect. Not a verified accept.
                     accepted = true;
                     accepted_from_rucio = false;
