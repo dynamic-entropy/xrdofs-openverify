@@ -91,7 +91,10 @@ std::unique_ptr<OpenVerifyLocateService> OpenVerifyLocateService::FromEnv(XrdSys
     config.prefixes = OpenVerifyRucioParseIgnorePrefixes(prefixes);
     config.redirectors = SplitCommas(Env("XRD_OPENVERIFY_LOCATE_REDIRECTORS", "xrootd-cms.infn.it"));
     config.workers = PositiveEnv("XRD_OPENVERIFY_LOCATE_WORKERS", live ? 64 : 8, 256);
-    config.timeout_seconds = PositiveEnv("XRD_OPENVERIFY_LOCATE_TIMEOUT", 10, 300);
+    config.timeout_seconds = PositiveEnv("XRD_OPENVERIFY_LOCATE_TIMEOUT", 5, 300);
+    // The same settings as for the read checks, but another instance.
+    config.health = OpenVerifyHostReliability().GetConfig();
+    config.health.failsafe_max_sites = 0;
     const std::string message = "openverify locate " + mode + " prefixes=" + prefixes +
                                 " workers=" + std::to_string(config.workers) +
                                 " timeout=" + std::to_string(config.timeout_seconds);
@@ -116,10 +119,10 @@ OpenVerifyLocateService::OpenVerifyLocateService(XrdSysError& log, OpenVerifyMet
                                                  std::unique_ptr<OpenVerifyStatProber> prober, Config config)
     : m_log(log), m_metrics(metrics), m_rucio(rucio), m_config(std::move(config)), m_prober(std::move(prober)) {
     OpenVerifyLocatorConfig locator;
-    // The prober gives up first, so that a slow site counts as one without an answer.
-    locator.timeout = std::chrono::seconds(m_config.timeout_seconds + 1);
-    locator.on_answer = [this](const std::string& rse, bool davs, OpenVerifyStatAnswer answer, bool changed) {
-        RecordAnswer(rse, davs, answer, changed);
+    locator.timeout = std::chrono::seconds(m_config.timeout_seconds);
+    locator.health = m_config.health;
+    locator.on_answer = [this](const std::string& rse, bool davs, OpenVerifyStatAnswer answer) {
+        RecordAnswer(rse, davs, answer);
     };
     m_locator = std::make_unique<OpenVerifyLocator>(*m_prober, locator);
     {
@@ -162,21 +165,23 @@ void OpenVerifyLocateService::SetSites(std::vector<OpenVerifySite> sites) {
 void OpenVerifyLocateService::UpdateSites() {
     std::lock_guard<std::mutex> lock(m_sites_mutex);
     std::vector<OpenVerifyMetrics::LocateSiteState> states;
-    for (auto& site : m_locator->SiteStates()) states.push_back({std::move(site.rse), site.davs, site.left_out});
+    for (auto& site : m_locator->SiteStates()) {
+        states.push_back({std::move(site.rse), site.davs, site.health, site.avoided});
+    }
     m_metrics.SetLocateSites(std::move(states));
 }
 
-void OpenVerifyLocateService::RecordAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer,
-                                           bool changed) {
+void OpenVerifyLocateService::RecordAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer) {
+    using Answer = OpenVerifyStatAnswer;
     using Result = OpenVerifyMetrics::LocateAnswer;
-    // The site did not fail to answer. The prober ended the stat.
-    if (m_closing && answer == OpenVerifyStatAnswer::Unknown) return;
+    // The site did not fail to reply. The prober ended the stat.
+    if (m_closing && answer == Answer::NoReply) return;
     m_metrics.RecordLocateAnswer(rse, davs,
-                                 answer == OpenVerifyStatAnswer::Absent    ? Result::Absent
-                                 : answer == OpenVerifyStatAnswer::Refused ? Result::Refused
-                                 : answer == OpenVerifyStatAnswer::Unknown ? Result::NoAnswer
-                                                                           : Result::Found);
-    if (changed) UpdateSites();
+                                 answer == Answer::Absent    ? Result::Absent
+                                 : answer == Answer::Refused ? Result::Refused
+                                 : answer == Answer::Error   ? Result::Error
+                                 : answer == Answer::NoReply ? Result::NoReply
+                                                             : Result::Found);
 }
 
 void OpenVerifyLocateService::UpdateQueue() {
@@ -381,6 +386,7 @@ void OpenVerifyLocateService::RecordStats(bool davs, const OpenVerifyLocation& r
     sample.directory_broadcasts = result.directory_broadcasts;
     sample.seconds = seconds;
     m_metrics.RecordLocate(sample);
+    if (result.stats) UpdateSites();
 }
 
 void OpenVerifyLocateService::RecordComparison(const Job& job, const OpenVerifyLocation& result, bool dropped) {
@@ -421,7 +427,7 @@ void OpenVerifyLocateService::WriteDisagreement(const Job& job, const OpenVerify
         {"host", found.host},
         {"site", site},
         {"skipped_sites",
-         found.via == OpenVerifyLocation::Via::FileCache ? nlohmann::json() : nlohmann::json(found.skipped)}};
+         found.via == OpenVerifyLocation::Via::FileCache ? nlohmann::json() : nlohmann::json(found.undecided)}};
     const bool ok = OpenVerifyAppendAudit(record.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n",
                                           ".locate.jsonl");
     m_metrics.RecordAuditWrite(ok);

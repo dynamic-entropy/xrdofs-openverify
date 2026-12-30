@@ -24,14 +24,14 @@ class XrdSysError;
 // Shadow mode looks for files that are not in Rucio after open() has its answer, and compares the
 // result with what cmsd found. It never changes or delays a client request.
 //
-// Live mode answers clients: open() asks it after Rucio and before cmsd. A search takes up to about 10
+// Live mode answers clients: open() asks it after Rucio and before cmsd. A search takes up to 5
 // seconds if the file is missing, so a client waits for a short time, is then told to come back, and
 // joins the same search again. What cmsd says about files that were not found is still recorded.
 //
 // XRD_OPENVERIFY_LOCATE              "shadow" or "live". Needs XRD_OPENVERIFY_RUCIO=1 for the list of sites
 // XRD_OPENVERIFY_LOCATE_PREFIX       default /store/user,/store/group,/store/unmerged; /store in live mode
 // XRD_OPENVERIFY_LOCATE_WORKERS      lookups at once (default 8; 64 in live mode)
-// XRD_OPENVERIFY_LOCATE_TIMEOUT      seconds to wait for a stat (default 10)
+// XRD_OPENVERIFY_LOCATE_TIMEOUT      seconds for a search to find the file (default 5)
 // XRD_OPENVERIFY_LOCATE_REDIRECTORS  root endpoints in Rucio that are federation redirectors. They are
 //                                    asked last, and not at all in live mode (default xrootd-cms.infn.it)
 //
@@ -42,7 +42,8 @@ class OpenVerifyLocateService {
         std::vector<std::string> prefixes;
         std::vector<std::string> redirectors;
         size_t workers{8};
-        int timeout_seconds{10};
+        int timeout_seconds{5};
+        OpenVerifyHostReliability::Config health{.failsafe_max_sites = 0};  // of the sites, see OpenVerifyLocator
         size_t max_queue{1000};
         bool live{false};
         // Live mode: a search that no worker started in this time is dropped.
@@ -122,7 +123,7 @@ class OpenVerifyLocateService {
     void Settle(const std::shared_ptr<Search>& search, const OpenVerifyLocation* result);
     void RecordStats(bool davs, const OpenVerifyLocation& result, double seconds);
     void RecordComparison(const Job& job, const OpenVerifyLocation& result, bool dropped = false);
-    void RecordAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer, bool changed);
+    void RecordAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer);
     void UpdateSites();
     // The caller holds m_mutex.
     void UpdateQueue();

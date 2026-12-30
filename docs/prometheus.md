@@ -264,10 +264,11 @@ All names start with `xrootd_openverify_locator`.
 | `_site_total` | `result` | Files that both found, with the server compared as in `rucio_cmsd_compare_total`. |
 | `_seconds` | `source` | Time of a lookup that sent stats. |
 | `_dropped_total` | | Lookups dropped because the queue was full or, in live mode, because no worker was free for 10 seconds. |
-| `_sites` | `protocol` | Sites that can be asked. A site that fails to answer 5 times in a row is left out until it answers again. It is tested once a minute. |
+| `_sites` | `protocol` | Sites with an endpoint that the locator does not avoid. |
 | `_requests_total` | `protocol`, `reason`, `namespace`, `cached`, `locator` | The same requests as `_lookups_total`, by the reason that Rucio did not settle them and by path (0.6.1+). `cached="no"` is the first counted request of a search that sent stats, and every dropped lookup. `cached="yes"` is a request that used the result of such a search or needed no stat. In live mode a client that is told to come back is not counted, so the request that gets the result has `cached="no"`. Series appear after the first request. |
-| `_site_answers_total` | `protocol`, `rse`, `result` | Answers of each site to stats (0.6.1+): `found` (the file or directory exists), `absent`, `refused` (HTTP 401 or 403, "not authorized" from XRootD) or `no_answer` (a timeout or another error). Includes redirectors and the tests of sites that are left out. Series appear after the first answer. |
-| `_site_left_out` | `protocol`, `rse` | 1 if the site failed to answer 5 times in a row, else 0 (0.6.1+). One series for each site with an endpoint for the protocol. It stays 1 while the site is asked only because more than half of the sites are left out. |
+| `_site_answers_total` | `protocol`, `rse`, `result` | Answers of each site to stats (0.6.1+): `found` (the file or directory exists), `absent`, `refused` (HTTP 401 or 403, "not authorized" from XRootD), `error` (another error from the site) or `no_reply` (no connection, or no answer before the deadline). Only `found` and `absent` count for the result. Includes redirectors. Series appear after the first answer. |
+| `_site_health` | `protocol`, `rse` | Score of the missing replies, 0 = good, 1 = bad (0.6.1+). The same formula and settings as `site_ewma_health`, but only for the stats of the locator. One series for each site with an endpoint for the protocol. Redirectors have no score and stay 0. |
+| `_site_avoided` | `protocol`, `rse` | 1 if the locator avoids the site because of its score, else 0 (0.6.1+). It is then asked once per `XRD_OPENVERIFY_PROBE_COOLDOWN`. |
 | `_queue_length` | | Lookups that wait for a worker (0.6.1+). |
 | `_parked` | | Lookups that wait for another search in the same directory, without a worker (0.6.1+). Live mode only. |
 | `_workers_busy`, `_workers` | | Workers that run a lookup, and all of them (0.6.1+). A lookup in shadow mode that waits for another one in its directory keeps its worker busy. |
@@ -284,8 +285,8 @@ sum(rate(xrootd_openverify_locator_stats_total[1h]))
 # Files that still need cmsd
 sum by (namespace, reason) (rate(xrootd_openverify_locator_missed_total[1h]))
 
-# Sites that keep missing files "unknown", because they do not say no (0.6.1+)
-topk(10, sum by (protocol, rse, result) (rate(xrootd_openverify_locator_site_answers_total{result=~"no_answer|refused"}[1h])))
+# Sites that say neither yes nor no (0.6.1+)
+topk(10, sum by (protocol, rse, result) (rate(xrootd_openverify_locator_site_answers_total{result=~"no_reply|refused|error"}[1h])))
 
 # Share of requests that needed a new search (0.6.1+)
 sum(rate(xrootd_openverify_locator_requests_total{cached="no"}[1h]))
@@ -419,6 +420,7 @@ Exported from `OpenVerifyHostReliability` on each metrics flush:
 
 Labels: `host`, `port` (`none` if no port), optional `xrootd_instance`.
 Fail-safe series have only the optional instance label.
+These are the read checks. The stats of the locator have [their own scores](#locator).
 
 Quarantine/recovery rates are env-tunable (`XRD_OPENVERIFY_EWMA_ALPHA_FAIL` /
 `XRD_OPENVERIFY_EWMA_ALPHA_SUCCESS`, thresholds, `XRD_OPENVERIFY_PROBE_COOLDOWN`);

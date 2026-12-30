@@ -14,10 +14,11 @@
 #include <utility>
 #include <vector>
 
+#include "OpenVerifyHostReliability.hh"
 #include "OpenVerifySiteMap.hh"
 
-// Refused: the site works, but does not say whether it has the path. Unknown: a timeout or another error.
-enum class OpenVerifyStatAnswer { Found, Directory, Absent, Refused, Unknown };
+// Only the first three say something about the path. NoReply: a timeout, or no connection.
+enum class OpenVerifyStatAnswer { Found, Directory, Absent, Refused, Error, NoReply };
 
 // Sends one stat without waiting. `done` runs once, on any thread, also when the prober is destroyed.
 class OpenVerifyStatProber {
@@ -77,22 +78,23 @@ class OpenVerifyTtlLru {
 };
 
 struct OpenVerifyLocatorConfig {
-    std::chrono::milliseconds head_start{300};  // for the likely sites, before the broadcast
-    std::chrono::milliseconds timeout{10000};   // for the answers to one lookup step
+    std::chrono::milliseconds head_start{300};  // for the likely sites, before the others are asked
+    std::chrono::milliseconds timeout{5000};    // from the start of a search. A later answer counts as no reply
     std::chrono::seconds found_ttl{1800};
     std::chrono::seconds missing_ttl{30};
     std::chrono::seconds directory_ttl{24 * 3600};
     std::chrono::seconds missing_directory_ttl{300};
-    int max_unknown{5};  // consecutive stats without an answer before a site is left out
-    std::chrono::milliseconds retry_site{60000};  // between the stats that test such a site again
     size_t max_files{500000};
     size_t max_directories{50000};
-    // Called for every answer, on any thread and without a lock. `changed`: the site is now left out, or no longer.
-    std::function<void(const std::string& rse, bool davs, OpenVerifyStatAnswer answer, bool changed)> on_answer{};
+    // How well the sites reply. No fail-safe: if most sites do not reply, no file is reported absent.
+    OpenVerifyHostReliability::Config health{.failsafe_max_sites = 0};
+    // Called for every answer, on any thread and without a lock.
+    std::function<void(const std::string& rse, bool davs, OpenVerifyStatAnswer answer)> on_answer{};
 };
 
 struct OpenVerifyLocation {
-    // Unknown: not found, and a site did not answer. Directory: the path is not a file. HEAD requests cannot tell.
+    // Absent: not found, and at least half of all sites said no. Unknown: not found, and fewer said no.
+    // Directory: the path is not a file. HEAD requests cannot tell.
     enum class Status { Found, Absent, Unknown, Directory, Count };
     // The step that settled the lookup.
     enum class Via { FileCache, Directory, Hint, Broadcast, Redirector, Count };
@@ -103,8 +105,8 @@ struct OpenVerifyLocation {
     std::string pfn;
     std::string host;
     int port{-1};
-    bool redirector{false};            // found behind a redirector, so the site is not known
-    std::vector<std::string> skipped;  // sites that were left out and could have the file, not cached
+    bool redirector{false};              // found behind a redirector, so the site is not known
+    std::vector<std::string> undecided;  // if not found: sites that did not say no. Not cached
     size_t stats{0};
     int file_broadcasts{0};
     int directory_broadcasts{0};
@@ -132,6 +134,10 @@ struct OpenVerifyLocateRequest {
 //
 // No cached answer is trusted for a miss alone: a file that is not at the expected site is still
 // looked for elsewhere, unless the directory was checked in the last missing_directory_ttl.
+//
+// Only "yes" and "no" count. A site that refuses, fails or does not reply before the deadline is ignored for this
+// search, whatever the reason. Sites that often do not reply are avoided, with their own health scores: those of the
+// read checks are neither used nor changed.
 class OpenVerifyLocator {
    public:
     using Clock = std::chrono::steady_clock;
@@ -140,12 +146,11 @@ class OpenVerifyLocator {
     // The prober must have finished every stat before the locator is destroyed.
 
     void SetSites(std::vector<OpenVerifySite> sites);
-    // Endpoints for this protocol that are not left out for lack of answers.
-    size_t ActiveSites(bool davs) const;
     struct SiteState {
         std::string rse;
         bool davs;
-        bool left_out;  // failed max_unknown times in a row. Also true if it is asked, because most sites failed
+        double health;  // 0 = replies, 1 = never replies
+        bool avoided;   // asked only once per probe cooldown
     };
     // One entry per site and protocol.
     std::vector<SiteState> SiteStates() const;
@@ -168,25 +173,13 @@ class OpenVerifyLocator {
 
    private:
     struct Wave;
-    struct Health {
-        int unknown{0};
-        Clock::time_point retry_at{};
-    };
     using Sites = std::vector<OpenVerifySite>;
     using Names = std::vector<std::string>;  // RSE names, most recent hit first
 
-    // Sends stats for `path` to the sites that `wanted` accepts and that the wave has not asked yet.
+    // Sends stats for `path` to the sites that `wanted` accepts, that the wave has not asked yet and that are not
+    // avoided.
     size_t Ask(const std::shared_ptr<Wave>& wave, const Sites& sites, const std::string& path, bool davs,
                const std::function<bool(const OpenVerifySite&)>& wanted);
-    // Active and all endpoints for a protocol. The caller holds m_mutex.
-    std::pair<size_t, size_t> CountSites(bool davs) const;
-    // Retry: the site is left out, but one stat tests it again. The search does not wait for the answer.
-    enum class Use { Ask, Retry, Skip };
-    Use HowToUse(const std::string& rse, bool davs);
-    // The caller holds m_mutex.
-    bool LeftOut(const std::string& rse, bool davs) const;
-    // Returns whether the site is now left out, or no longer.
-    bool NoteAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer);
     // The caller holds m_mutex.
     std::optional<OpenVerifyLocation> CachedLocked(const OpenVerifyLocateRequest& request, Clock::time_point now);
     void Remember(const OpenVerifyLocateRequest& request, const OpenVerifyLocation& result, const OpenVerifySite* site);
@@ -194,6 +187,7 @@ class OpenVerifyLocator {
 
     OpenVerifyStatProber& m_prober;
     const OpenVerifyLocatorConfig m_config;
+    OpenVerifyHostReliability m_health;  // the host is the RSE, the port is 1 for davs and 0 for root
 
     mutable std::mutex m_mutex;
     std::condition_variable m_directory_done;
@@ -201,12 +195,8 @@ class OpenVerifyLocator {
     OpenVerifyTtlLru<OpenVerifyLocation> m_files;  // by protocol, LFN and excluded RSEs
     OpenVerifyTtlLru<Names> m_directories;         // shared: the site is the same for both protocols
     OpenVerifyTtlLru<Names> m_hints;
-    struct CheckedDirectory {
-        Names candidates;  // sites that have the directory or did not say. The others do not have it.
-        bool only_redirector{false};
-    };
-    OpenVerifyTtlLru<CheckedDirectory> m_checked_directories;  // by protocol and directory
+    // By protocol and directory: the sites that did not say that they lack the directory.
+    OpenVerifyTtlLru<Names> m_checked_directories;
     // Directories without a known site that a thread is looking for. True when that search has ended.
     std::unordered_map<std::string, std::shared_ptr<bool>> m_searching;
-    std::unordered_map<std::string, Health> m_health;
 };

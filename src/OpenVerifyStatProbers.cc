@@ -44,7 +44,7 @@ class RootProber {
 
     void Stat(const std::string& pfn, Done done) {
         const XrdCl::URL url(pfn);
-        if (!url.IsValid()) return done(Answer::Unknown);
+        if (!url.IsValid()) return done(Answer::Error);
         XrdCl::FileSystem* fs = nullptr;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -55,14 +55,32 @@ class RootProber {
             ++m_pending;
         }
         auto handler = std::make_unique<Handler>(*this, std::move(done));
-        if (fs->Stat(url.GetPath(), handler.get(), static_cast<uint16_t>(m_timeout)).IsOK()) {
+        const auto status = fs->Stat(url.GetPath(), handler.get(), static_cast<uint16_t>(m_timeout));
+        if (status.IsOK()) {
             handler.release();  // deletes itself
         } else {
-            handler->Finish(Answer::Unknown);
+            handler->Finish(FromError(status));
         }
     }
 
    private:
+    static Answer FromError(const XrdCl::XRootDStatus& status) {
+        switch (status.code) {
+            case XrdCl::errErrorResponse:
+                return status.errNo == kXR_NotFound        ? Answer::Absent
+                       : status.errNo == kXR_NotAuthorized ? Answer::Refused
+                                                           : Answer::Error;
+            case XrdCl::errAuthFailed:
+            case XrdCl::errLoginFailed:
+            case XrdCl::errInvalidResponse:
+            case XrdCl::errInvalidRedirectURL:
+            case XrdCl::errRedirectLimit:
+                return Answer::Error;
+            default:
+                return Answer::NoReply;
+        }
+    }
+
     class Handler : public XrdCl::ResponseHandler {
        public:
         Handler(RootProber& prober, Done done) : m_prober(prober), m_done(std::move(done)) {}
@@ -76,10 +94,7 @@ class RootProber {
                 if (body) body->Get(info);
                 return Finish(info && info->TestFlags(XrdCl::StatInfo::IsDir) ? Answer::Directory : Answer::Found);
             }
-            const int error = st->code == XrdCl::errErrorResponse ? static_cast<int>(st->errNo) : 0;
-            Finish(error == kXR_NotFound        ? Answer::Absent
-                   : error == kXR_NotAuthorized ? Answer::Refused
-                                                : Answer::Unknown);
+            Finish(FromError(*st));
         }
 
         void Finish(Answer answer) {
@@ -127,7 +142,7 @@ class HttpLoop {
 
     void Stat(const std::string& pfn, Done done) {
         // Rucio calls the protocol davs, also in the rules that give a full URL. curl calls it https.
-        if (!m_multi || pfn.rfind("davs://", 0) != 0) return done(Answer::Unknown);
+        if (!m_multi || pfn.rfind("davs://", 0) != 0) return done(Answer::Error);
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_queue.push_back({"https" + pfn.substr(4), std::move(done)});
@@ -144,7 +159,7 @@ class HttpLoop {
 
     void Start(Request request) {
         CURL* easy = curl_easy_init();
-        if (!easy) return request.done(Answer::Unknown);
+        if (!easy) return request.done(Answer::Error);
         curl_easy_setopt(easy, CURLOPT_URL, request.url.c_str());
         curl_easy_setopt(easy, CURLOPT_NOBODY, 1L);
         curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
@@ -155,7 +170,7 @@ class HttpLoop {
         if (!m_ca_dir.empty()) curl_easy_setopt(easy, CURLOPT_CAPATH, m_ca_dir.c_str());
         if (curl_multi_add_handle(m_multi, easy) != CURLM_OK) {
             curl_easy_cleanup(easy);
-            return request.done(Answer::Unknown);
+            return request.done(Answer::Error);
         }
         m_active.emplace(easy, std::move(request));
     }
@@ -178,7 +193,7 @@ class HttpLoop {
             ++request.redirects;
             return Start(std::move(request));
         }
-        request.done(code == CURLE_OK ? OpenVerifyHttpStatAnswer(status) : Answer::Unknown);
+        request.done(code == CURLE_OK ? OpenVerifyHttpStatAnswer(status) : Answer::NoReply);
     }
 
     void Run() {
@@ -200,10 +215,10 @@ class HttpLoop {
         for (auto& [easy, request] : m_active) {
             curl_multi_remove_handle(m_multi, easy);
             curl_easy_cleanup(easy);
-            request.done(Answer::Unknown);
+            request.done(Answer::NoReply);
         }
         std::lock_guard<std::mutex> lock(m_mutex);
-        for (auto& request : m_queue) request.done(Answer::Unknown);
+        for (auto& request : m_queue) request.done(Answer::NoReply);
     }
 
     std::string m_cert;
@@ -259,7 +274,7 @@ OpenVerifyStatAnswer OpenVerifyHttpStatAnswer(long status) {
     if (status / 100 == 2) return Answer::Found;
     if (status == 404 || status == 410) return Answer::Absent;
     if (status == 401 || status == 403) return Answer::Refused;
-    return Answer::Unknown;
+    return Answer::Error;
 }
 
 std::unique_ptr<OpenVerifyStatProber> OpenVerifyMakeStatProber(OpenVerifyStatCredentials credentials,

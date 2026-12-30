@@ -47,14 +47,15 @@ std::pair<std::string, int> Endpoint(const OpenVerifySiteProtocol& protocol, con
 
 }  // namespace
 
-// The answers to the stats of one lookup step. Late answers can arrive after the caller has left.
+// The answers to the stats for one path. Late answers can arrive after the caller has left.
 struct OpenVerifyLocator::Wave {
+    explicit Wave(std::chrono::milliseconds timeout) : deadline(Clock::now() + timeout) {}
+
+    const Clock::time_point deadline;
     std::mutex mutex;
     std::condition_variable changed;
     size_t pending{0};
     std::vector<std::string> asked;
-    std::vector<std::string> skipped;  // left out for lack of answers, also while a stat tests them again
-    std::vector<std::string> no_path;  // have no rule for this path
     std::vector<std::string> found;
     std::vector<std::string> directories;  // the ones in `found` where the path is a directory
     std::vector<std::string> absent;
@@ -62,29 +63,19 @@ struct OpenVerifyLocator::Wave {
     enum class Until { FirstFound, AllAnswered };
 
     // The first site that has the path. Empty if there is none yet.
-    std::string Wait(std::chrono::milliseconds limit, Until until) {
+    std::string Wait(Until until, Clock::time_point limit) {
         std::unique_lock<std::mutex> lock(mutex);
-        changed.wait_for(lock, limit, [&] { return pending == 0 || (until == Until::FirstFound && !found.empty()); });
+        changed.wait_until(lock, std::min(limit, deadline),
+                           [&] { return pending == 0 || (until == Until::FirstFound && !found.empty()); });
         return found.empty() ? std::string() : found.front();
     }
-
-    // Asked sites that did not say that they lack the path.
-    std::vector<std::string> NotAbsent() {
-        std::lock_guard<std::mutex> lock(mutex);
-        return NotAbsentLocked();
-    }
-    std::vector<std::string> NotAbsentLocked() const {
-        std::vector<std::string> out;
-        for (const auto& rse : asked) {
-            if (!Contains(absent, rse)) out.push_back(rse);
-        }
-        return out;
-    }
+    std::string Wait(Until until) { return Wait(until, deadline); }
 };
 
 OpenVerifyLocator::OpenVerifyLocator(OpenVerifyStatProber& prober, OpenVerifyLocatorConfig config)
     : m_prober(prober),
       m_config(config),
+      m_health(config.health),
       m_sites(std::make_shared<Sites>()),
       m_files(config.max_files),
       m_directories(config.max_directories),
@@ -97,36 +88,19 @@ void OpenVerifyLocator::SetSites(std::vector<OpenVerifySite> sites) {
     m_sites = std::move(next);
 }
 
-std::pair<size_t, size_t> OpenVerifyLocator::CountSites(bool davs) const {
-    size_t active = 0;
-    size_t total = 0;
-    for (const auto& site : *m_sites) {
-        if (!site.Protocol(davs)) continue;
-        ++total;
-        active += !LeftOut(site.rse, davs);
-    }
-    return {active, total};
-}
-
-bool OpenVerifyLocator::LeftOut(const std::string& rse, bool davs) const {
-    const auto it = m_health.find(Keyed(davs, rse));
-    return it != m_health.end() && it->second.unknown >= m_config.max_unknown;
-}
-
 std::vector<OpenVerifyLocator::SiteState> OpenVerifyLocator::SiteStates() const {
+    std::unordered_map<std::string, OpenVerifyHostReliability::SiteSnapshot> known;
+    for (auto& site : m_health.Snapshot()) known.emplace(Keyed(site.port, site.host), site);
     std::vector<SiteState> out;
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& site : *m_sites) {
         for (const bool davs : {false, true}) {
-            if (site.Protocol(davs)) out.push_back({site.rse, davs, LeftOut(site.rse, davs)});
+            if (!site.Protocol(davs)) continue;
+            const auto& health = known[Keyed(davs, site.rse)];
+            out.push_back({site.rse, davs, health.ewma_health, !health.healthy});
         }
     }
     return out;
-}
-
-size_t OpenVerifyLocator::ActiveSites(bool davs) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return CountSites(davs).first;
 }
 
 std::string OpenVerifyLocator::HintKey(const std::string& lfn) {
@@ -137,89 +111,40 @@ std::string OpenVerifyLocator::HintKey(const std::string& lfn) {
     return {};
 }
 
-OpenVerifyLocator::Use OpenVerifyLocator::HowToUse(const std::string& rse, bool davs) {
-    const auto now = Clock::now();
-    std::lock_guard<std::mutex> lock(m_mutex);
-    const auto it = m_health.find(Keyed(davs, rse));
-    if (it == m_health.end() || it->second.unknown < m_config.max_unknown) return Use::Ask;
-    // If most sites do not answer, the problem is probably here: the network or the credentials.
-    // Without those sites, a file at one of them would look absent.
-    const auto [active, total] = CountSites(davs);
-    if (active * 2 < total) return Use::Ask;
-    if (now < it->second.retry_at) return Use::Skip;
-    it->second.retry_at = now + m_config.retry_site;
-    return Use::Retry;
-}
-
-bool OpenVerifyLocator::NoteAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (answer != OpenVerifyStatAnswer::Unknown) {
-        const bool changed = LeftOut(rse, davs);
-        m_health.erase(Keyed(davs, rse));
-        return changed;
-    }
-    auto& health = m_health[Keyed(davs, rse)];
-    if (++health.unknown != m_config.max_unknown) return false;
-    health.retry_at = Clock::now() + m_config.retry_site;
-    return true;
-}
-
 size_t OpenVerifyLocator::Ask(const std::shared_ptr<Wave>& wave, const Sites& sites, const std::string& path, bool davs,
                               const std::function<bool(const OpenVerifySite&)>& wanted) {
-    struct Target {
-        const OpenVerifySite* site;
-        std::string pfn;
-        bool retry;
-    };
-    std::vector<Target> targets;
-    for (const auto& site : sites) {
-        const auto& protocol = site.Protocol(davs);
-        if (!protocol || !wanted(site)) continue;
-        {
-            std::lock_guard<std::mutex> lock(wave->mutex);
-            if (Contains(wave->asked, site.rse)) continue;
-        }
-        auto pfn = protocol->Pfn(path);
-        if (pfn.empty()) {
-            std::lock_guard<std::mutex> lock(wave->mutex);
-            wave->no_path.push_back(site.rse);
-            continue;
-        }
-        const auto use = HowToUse(site.rse, davs);
-        if (use != Use::Ask) {
-            std::lock_guard<std::mutex> lock(wave->mutex);
-            if (!Contains(wave->skipped, site.rse)) wave->skipped.push_back(site.rse);
-        }
-        if (use != Use::Skip) targets.push_back({&site, std::move(pfn), use == Use::Retry});
-    }
+    if (Clock::now() >= wave->deadline) return 0;
+    std::vector<std::pair<const OpenVerifySite*, std::string>> targets;
     {
         std::lock_guard<std::mutex> lock(wave->mutex);
-        for (const auto& target : targets) {
-            if (target.retry) continue;
+        for (const auto& site : sites) {
+            const auto& protocol = site.Protocol(davs);
+            if (!protocol || !wanted(site) || Contains(wave->asked, site.rse)) continue;
+            auto pfn = protocol->Pfn(path);
+            if (pfn.empty() || m_health.AvoidSite(site.rse, davs)) continue;
+            targets.emplace_back(&site, std::move(pfn));
+            wave->asked.push_back(site.rse);
             ++wave->pending;
-            wave->asked.push_back(target.site->rse);
         }
     }
-    for (const auto& [site, pfn, retry] : targets) {
+    for (const auto& [site, pfn] : targets) {
         // A redirector has no answer for a missing file. That says nothing about its health.
         const bool redirector = !davs && site->root_is_redirector;
         // Can be called after the search has ended. The owner destroys the prober before the locator.
-        m_prober.Stat(pfn, davs, [this, wave, davs, redirector, retry, rse = site->rse](OpenVerifyStatAnswer answer) {
-            const bool changed = !redirector && NoteAnswer(rse, davs, answer);
-            if (m_config.on_answer) m_config.on_answer(rse, davs, answer, changed);
+        m_prober.Stat(pfn, davs, [this, wave, davs, redirector, rse = site->rse](OpenVerifyStatAnswer answer) {
+            using Answer = OpenVerifyStatAnswer;
+            // XrdCl gives up as much as 15 seconds after its timeout, and can still get an answer until then.
+            if (Clock::now() > wave->deadline) answer = Answer::NoReply;
+            if (!redirector) {
+                answer == Answer::NoReply ? m_health.RecordVerifyFailure(rse, davs)
+                                          : m_health.RecordVerifySuccess(rse, davs);
+            }
+            if (m_config.on_answer) m_config.on_answer(rse, davs, answer);
             std::lock_guard<std::mutex> lock(wave->mutex);
-            if (!retry) {
-                --wave->pending;
-            } else if (answer != OpenVerifyStatAnswer::Unknown) {
-                std::erase(wave->skipped, rse);
-                wave->asked.push_back(rse);
-            }
-            if (answer == OpenVerifyStatAnswer::Found) wave->found.push_back(rse);
-            if (answer == OpenVerifyStatAnswer::Directory) {
-                wave->found.push_back(rse);
-                wave->directories.push_back(rse);
-            }
-            if (answer == OpenVerifyStatAnswer::Absent) wave->absent.push_back(rse);
+            --wave->pending;
+            if (answer == Answer::Found || answer == Answer::Directory) wave->found.push_back(rse);
+            if (answer == Answer::Directory) wave->directories.push_back(rse);
+            if (answer == Answer::Absent) wave->absent.push_back(rse);
             wave->changed.notify_all();
         });
     }
@@ -233,7 +158,7 @@ void OpenVerifyLocator::Remember(const OpenVerifyLocateRequest& request, const O
     const bool found = result.status == OpenVerifyLocation::Status::Found;
     const bool exists = found || result.status == OpenVerifyLocation::Status::Directory;
     auto cached = result;
-    cached.skipped = {};  // too large to keep for every file
+    cached.undecided = {};  // too large to keep for every file
     std::lock_guard<std::mutex> lock(m_mutex);
     m_files.Put(FileKey(request), std::move(cached), now + (exists ? m_config.found_ttl : m_config.missing_ttl));
     // The site behind a redirector is not known, so it says nothing about the other files.
@@ -262,12 +187,13 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
 
     std::shared_ptr<const Sites> sites;
     Names likely;
-    std::optional<CheckedDirectory> checked;
+    std::optional<Names> checked;
     OpenVerifyLocation result;
     {
         const auto now = Clock::now();
         std::lock_guard<std::mutex> lock(m_mutex);
         sites = m_sites;
+        if (sites->empty()) return result;  // no list yet
         result.via = Via::Directory;
         if (const auto* names = m_directories.Get(directory, now)) likely = *names;
         if (const auto* known = m_checked_directories.Get(Keyed(davs, directory), now)) checked = *known;
@@ -279,7 +205,7 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
         }
     }
 
-    const auto wave = std::make_shared<Wave>();
+    const auto wave = std::make_shared<Wave>(m_config.timeout);
     std::string rse;
     auto ask = [&](const std::function<bool(const OpenVerifySite&)>& wanted) {
         const auto sent = Ask(wave, *sites, lfn, davs, [&](const OpenVerifySite& site) {
@@ -292,21 +218,17 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
     auto redirector = [&](const OpenVerifySite& site) { return !davs && site.root_is_redirector; };
 
     if (!likely.empty() && ask([&](const auto& site) { return Contains(likely, site.rse); })) {
-        rse = wave->Wait(checked ? m_config.timeout : m_config.head_start, Until::FirstFound);
+        rse = wave->Wait(Until::FirstFound, Clock::now() + m_config.head_start);
     }
-    if (rse.empty() && checked) {
-        result.via = Via::Directory;
-        ask([&](const auto& site) { return !redirector(site) && Contains(checked->candidates, site.rse); });
-        rse = wave->Wait(m_config.timeout, Until::FirstFound);
-    } else if (rse.empty()) {
-        result.via = Via::Broadcast;
-        if (ask([&](const auto& site) { return !redirector(site); })) ++result.file_broadcasts;
-        rse = wave->Wait(m_config.timeout, Until::FirstFound);
-    }
-    if (rse.empty() && ask([&](const auto& site) {
-            return redirector(site) && (!checked || Contains(checked->candidates, site.rse));
-        })) {
-        rse = wave->Wait(m_config.timeout, Until::FirstFound);
+    if (rse.empty()) {
+        result.via = checked ? Via::Directory : Via::Broadcast;
+        const auto candidate = [&](const auto& site) { return !checked || Contains(*checked, site.rse); };
+        const auto sent = ask([&](const auto& site) { return !redirector(site) && candidate(site); });
+        if (sent && !checked) ++result.file_broadcasts;
+        rse = wave->Wait(Until::FirstFound);
+        if (rse.empty() && ask([&](const auto& site) { return redirector(site) && candidate(site); })) {
+            rse = wave->Wait(Until::FirstFound);
+        }
     }
 
     if (!rse.empty()) {
@@ -324,62 +246,44 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
         return result;
     }
 
+    size_t endpoints = 0;
     {
         std::lock_guard<std::mutex> lock(wave->mutex);
-        // Without a stat or a checked directory, nothing is known about the file. A test of a site that was left
-        // out only counts if the site answers.
-        if (!checked && wave->asked.empty()) return result;
-        result.skipped = wave->skipped;
-    }
-    // Sites that were left out do not make the result unknown, because some site is nearly always down. They are
-    // in `skipped`, and HowToUse() asks them all when it is more than half of them.
-    bool only_redirector = checked && checked->only_redirector;
-    // The silence of a redirector says nothing. Answers that came while it was asked count.
-    const auto unclear = wave->NotAbsent();
-    const bool all_absent = std::none_of(sites->begin(), sites->end(), [&](const auto& site) {
-        return !redirector(site) && Contains(unclear, site.rse);
-    });
-    result.status = all_absent && !only_redirector ? Status::Absent : Status::Unknown;
-    if (!checked) {
-        // Only a redirector can still change the result.
-        if (request.settled && std::none_of(sites->begin(), sites->end(), redirector)) {
-            Remember(request, result, nullptr);
-            request.settled(result);
-        }
-        const auto directory_wave = std::make_shared<Wave>();
-        const auto sent = Ask(directory_wave, *sites, directory, davs, [](const auto&) { return true; });
-        result.stats += sent;
-        if (sent) {
-            ++result.directory_broadcasts;
-            directory_wave->Wait(m_config.timeout, Until::AllAnswered);
-            CheckedDirectory known;
-            size_t redirectors = 0;
-            {
-                // One lock for everything: a site that is tested can answer now, and moves from skipped to asked.
-                std::lock_guard<std::mutex> lock(directory_wave->mutex);
-                const auto candidates = directory_wave->NotAbsentLocked();
-                for (const auto& site : *sites) {
-                    const bool has = Contains(directory_wave->found, site.rse);
-                    redirectors += has && redirector(site);
-                    // A redirector does not answer for a missing path. It waits for its sites for minutes.
-                    // A site that was left out stays a candidate. It is asked when it works again.
-                    // A site can have a rule for the file and none for its directory.
-                    if (has || (!redirector(site) && Contains(candidates, site.rse)) ||
-                        Contains(directory_wave->skipped, site.rse) || Contains(directory_wave->no_path, site.rse)) {
-                        known.candidates.push_back(site.rse);
-                    }
-                }
-                known.only_redirector = redirectors && redirectors == directory_wave->found.size();
-            }
-            only_redirector = known.only_redirector;
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_checked_directories.Put(Keyed(davs, directory), std::move(known),
-                                      Clock::now() + m_config.missing_directory_ttl);
+        for (const auto& site : *sites) {
+            if (!site.Protocol(davs)) continue;
+            ++endpoints;
+            // A site without the directory does not have the file. A redirector cannot say no for all its sites.
+            const bool no_directory = checked && !Contains(*checked, site.rse);
+            const bool no = !redirector(site) && (no_directory || Contains(wave->absent, site.rse));
+            if (!no) result.undecided.push_back(site.rse);
         }
     }
-    // If only a redirector has the directory, its silence about the file is not a no.
-    if (only_redirector) result.status = Status::Unknown;
+    // The other sites are ignored: some site nearly always fails. If most of them do, the problem is probably here.
+    result.status = endpoints && result.undecided.size() * 2 <= endpoints ? Status::Absent : Status::Unknown;
     Remember(request, result, nullptr);
+    if (request.settled) request.settled(result);
+    if (checked) return result;
+
+    const auto directory_wave = std::make_shared<Wave>(m_config.timeout);
+    const auto sent = Ask(directory_wave, *sites, directory, davs, [](const auto&) { return true; });
+    if (!sent) return result;
+    result.stats += sent;
+    ++result.directory_broadcasts;
+    directory_wave->Wait(Until::AllAnswered);
+    Names candidates;
+    {
+        std::lock_guard<std::mutex> lock(directory_wave->mutex);
+        for (const auto& site : *sites) {
+            // A redirector does not answer for a missing path. So it is only asked again if it has the directory.
+            if (redirector(site) ? Contains(directory_wave->found, site.rse)
+                                 : !Contains(directory_wave->absent, site.rse)) {
+                candidates.push_back(site.rse);
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_checked_directories.Put(Keyed(davs, directory), std::move(candidates),
+                              Clock::now() + m_config.missing_directory_ttl);
     return result;
 }
 

@@ -48,8 +48,9 @@ class FakeProber : public OpenVerifyStatProber {
         }
         if (delay.count()) std::this_thread::sleep_for(delay);
         for (int i = 0; hold && i < 10000; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (silent.count(site)) return done(Answer::Unknown);
-        if (!refused.empty() && path.rfind(refused, 0) == 0 && site == "D") return done(Answer::Refused);
+        if (silent.count(site)) return done(Answer::NoReply);
+        if (refusing.count(site)) return done(Answer::Refused);
+        if (failing.count(site)) return done(Answer::Error);
         // Lookups can run at the same time, so do not add the site to the map.
         static const std::set<std::string> nothing;
         const auto known = content.find(site);
@@ -57,12 +58,13 @@ class FakeProber : public OpenVerifyStatProber {
         const auto it = files.lower_bound(path);
         if (it != files.end() && it->rfind(path + "/", 0) == 0) return done(Answer::Directory);
         const bool found = it != files.end() && *it == path;
-        done(found ? Answer::Found : mute.count(site) ? Answer::Unknown : Answer::Absent);
+        done(found ? Answer::Found : mute.count(site) ? Answer::NoReply : Answer::Absent);
     }
 
     std::map<std::string, std::set<std::string>> content;
     std::set<std::string> silent;
-    std::string refused;         // D refuses this path and everything below
+    std::set<std::string> refusing;
+    std::set<std::string> failing;
     std::set<std::string> mute;  // like a redirector: no answer for a missing path
     std::chrono::milliseconds delay{0};
     std::atomic<bool> hold{false};  // no answers for now
@@ -72,46 +74,30 @@ class FakeProber : public OpenVerifyStatProber {
     std::map<std::string, std::vector<std::string>> asked;
 };
 
-// Site A answers when the redirector R is asked. All other answers come when the prober is destroyed.
-class LateProber : public OpenVerifyStatProber {
+// Site D does not answer. Its stats end when Release() is called or the prober is destroyed.
+class HangingProber : public FakeProber {
    public:
-    ~LateProber() override {
-        for (auto& [pfn, done] : m_held) done(Answer::Unknown);
+    ~HangingProber() override { Release(Answer::NoReply); }
+    void Stat(const std::string& pfn, bool davs, Done done) override {
+        if (pfn.find("://D:") == std::string::npos) return FakeProber::Stat(pfn, davs, std::move(done));
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_held.push_back(std::move(done));
     }
-    void Stat(const std::string& pfn, bool, Done done) override {
-        std::unique_lock<std::mutex> lock(m_mutex);
-        const auto late = m_held.find("root://A:1094//store/user/u/d/1");
-        if (pfn.rfind("root://R:", 0) == 0 && late != m_held.end()) {
-            auto answer = std::move(late->second);
-            m_held.erase(late);
-            m_held.emplace(pfn, std::move(done));
-            lock.unlock();
-            return answer(late_answer);
+    void Release(Answer answer) {
+        std::vector<Done> held;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            held.swap(m_held);
         }
-        m_held.emplace(pfn, std::move(done));
+        for (auto& done : held) done(answer);
     }
-    Answer late_answer{Answer::Found};
+    bool Holds() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return !m_held.empty();
+    }
 
    private:
     std::mutex m_mutex;
-    std::multimap<std::string, Done> m_held;
-};
-
-// D can hang. Then its answers come when the prober is destroyed.
-class HangingProber : public FakeProber {
-   public:
-    ~HangingProber() override {
-        for (auto& done : m_held) done(Answer::Unknown);
-    }
-    void Stat(const std::string& pfn, bool davs, Done done) override {
-        if (!hang || pfn.find("://D:") == std::string::npos) return FakeProber::Stat(pfn, davs, std::move(done));
-        ++held;
-        m_held.push_back(std::move(done));
-    }
-    std::atomic<bool> hang{false};
-    std::atomic<int> held{0};
-
-   private:
     std::vector<Done> m_held;
 };
 
@@ -199,7 +185,7 @@ void Test_Paths() {
     Expect(OpenVerifyLocator::HintKey("/store/user/f").empty(), "no hint for a file in /store/user");
     Expect(OpenVerifyHttpStatAnswer(200) == Answer::Found && OpenVerifyHttpStatAnswer(404) == Answer::Absent &&
                OpenVerifyHttpStatAnswer(403) == Answer::Refused && OpenVerifyHttpStatAnswer(401) == Answer::Refused &&
-               OpenVerifyHttpStatAnswer(302) == Answer::Unknown && OpenVerifyHttpStatAnswer(500) == Answer::Unknown,
+               OpenVerifyHttpStatAnswer(302) == Answer::Error && OpenVerifyHttpStatAnswer(500) == Answer::Error,
            "HTTP answers");
 }
 
@@ -252,142 +238,6 @@ void Test_MissingEntriesExpire() {
     Expect(f.last.status == Status::Found, "a file that appears later is found");
 }
 
-void Test_SilentSites() {
-    OpenVerifyLocatorConfig config;
-    config.max_unknown = 2;
-    config.missing_ttl = config.missing_directory_ttl = std::chrono::seconds(0);
-    Fixture f(config);
-    f.prober.silent = {"D"};
-    f.Count("/store/user/u/d/1");
-    Expect(f.last.status == Status::Unknown, "no answer is not a no");
-    Expect(f.locator.ActiveSites(false) == 3 && f.locator.ActiveSites(true) == 4, "D is left out for root only");
-    Expect(f.Count("/store/user/u/d/2") == 6 && f.last.status == Status::Absent, "D is not asked again");
-    size_t left_out = 0;
-    for (const auto& site : f.locator.SiteStates()) left_out += site.left_out && site.rse == "D" && !site.davs;
-    Expect(f.locator.SiteStates().size() == 8 && left_out == 1, "the state of each site and protocol");
-
-    config.retry_site = std::chrono::seconds(0);
-    Fixture g(config);
-    g.prober.silent = {"D"};
-    g.Count("/store/user/u/d/1");
-    g.prober.silent.clear();
-    g.prober.content["D"] = {"/store/user/u/d/2"};
-    g.Count("/store/user/u/d/2");
-    Expect(g.last.rse == "D" && g.locator.ActiveSites(false) == 4, "a site that answers again is used again");
-}
-
-// As at Wisconsin on 2026-12-30: a site hangs for some time and then works again.
-void Test_ASiteThatHungIsFoundAgain(bool davs) {
-    OpenVerifyLocatorConfig config;
-    config.timeout = std::chrono::seconds(60);
-    config.retry_site = config.missing_ttl = std::chrono::seconds(0);
-    auto prober = std::make_unique<HangingProber>();
-    prober->content["D"] = {"/store/user/u/d/1", "/store/user/u/d/2"};
-    OpenVerifyLocator locator(*prober, config);
-    locator.SetSites({Site("A"), Site("B"), Site("C"), Site("D")});
-    prober->silent = {"D"};  // the stats time out
-    for (int i = 0; i < 3; ++i) locator.Locate("/store/user/u/x" + std::to_string(i) + "/1", davs);
-    Expect(locator.ActiveSites(davs) == 3, "a site that hangs is left out");
-
-    prober->silent.clear();
-    prober->hang = true;
-    const auto start = OpenVerifyLocator::Clock::now();
-    const auto missed = locator.Locate("/store/user/u/d/1", davs);
-    Expect(OpenVerifyLocator::Clock::now() - start < std::chrono::seconds(30), "a search does not wait for its test");
-    Expect(prober->held == 2, "a stat tests it for the file and for the directory");
-    Expect(missed.status == Status::Absent && missed.skipped == std::vector<std::string>{"D"},
-           "the result names the site that did not answer");
-
-    prober->hang = false;
-    const auto found = locator.Locate("/store/user/u/d/2", davs);
-    Expect(found.status == Status::Found && found.rse == "D", "its files are found when it works again");
-    Expect(locator.ActiveSites(davs) == 4, "and it is used as before");
-    Expect(locator.Locate("/store/user/u/d/1", davs).rse == "D", "also the file that was missed");
-    prober.reset();  // the late answers come now, and the locator still exists
-}
-
-void Test_AnswersOfATestedSite() {
-    OpenVerifyLocatorConfig config;
-    config.max_unknown = 1;
-    config.retry_site = std::chrono::seconds(0);
-    Fixture f(config);
-    f.prober.silent = {"D"};
-    f.Count("/store/user/u/d1/1");
-    f.prober.silent.clear();
-    f.Count("/store/user/u/d2/1");
-    Expect(f.last.status == Status::Absent && f.last.skipped.empty(), "a site that answers again is not named");
-    Expect(f.locator.ActiveSites(false) == 4 && f.Count("/store/user/u/d2/2") == 0, "nor asked in vain");
-
-    Fixture g(config);
-    g.prober.silent = {"D"};
-    g.Count("/store/user/u/d1/1");
-    g.prober.silent.clear();
-    g.prober.refused = "/store/user/u";
-    g.Count("/store/user/u/d2/1");
-    Expect(g.last.status == Status::Unknown && g.last.skipped.empty(), "a refusal is still not a no");
-}
-
-// Only D has a rule for the file, and it does not answer.
-void Test_AnUnansweredTestSaysNothing() {
-    OpenVerifyLocatorConfig config;
-    config.max_unknown = 1;
-    config.retry_site = std::chrono::seconds(0);
-    Fixture f(config);
-    auto a = Site("A");
-    auto b = Site("B");
-    for (auto* site : {&a, &b}) {
-        site->root->tfc_proto = "p";
-        site->root->tfc = {{"p", "", "/store/data/$1", std::regex("/store/data/(.*)")}};
-    }
-    f.locator.SetSites({a, b, Site("D")});
-    f.prober.silent = {"D"};
-    f.Count("/store/user/u/d1/1");
-    Expect(f.locator.ActiveSites(false) == 2, "D is left out");
-    f.Count("/store/user/u/d2/1");
-    Expect(f.last.status == Status::Unknown && !f.locator.Cached({"/store/user/u/d2/1", false, {}, true, {}}),
-           "nobody answered: unknown, and not remembered");
-}
-
-void Test_ARefusalIsASignOfLife() {
-    OpenVerifyLocatorConfig config;
-    config.max_unknown = 3;
-    config.missing_ttl = config.missing_directory_ttl = std::chrono::seconds(0);
-    Fixture f(config);
-    f.prober.refused = "/store/user/u";
-    f.prober.content["D"] = {"/store/data/d/1"};
-    for (int i = 0; i < 5; ++i) f.Count("/store/user/u/d/" + std::to_string(i));
-    Expect(f.last.status == Status::Unknown, "a refusal is not a no");
-    Expect(f.locator.ActiveSites(false) == 4, "a site that refuses is not left out");
-    f.Count("/store/data/d/1");
-    Expect(f.last.rse == "D", "and is asked for other paths");
-
-    // Two timeouts before each refusal: the file and its directory.
-    for (int i = 0; i < 3; ++i) {
-        f.prober.silent = {"D"};
-        f.locator.Locate({"/store/data/x/" + std::to_string(i), false, {"A", "B", "C"}, true, {}});
-        f.prober.silent.clear();
-        f.Count("/store/user/u/d/" + std::to_string(i));
-    }
-    Expect(f.locator.ActiveSites(false) == 4, "a refusal ends a series of timeouts");
-}
-
-void Test_AnOutageIsNotAnAbsentFile() {
-    OpenVerifyLocatorConfig config;
-    config.max_unknown = 1;
-    config.missing_ttl = config.missing_directory_ttl = std::chrono::seconds(0);
-    Fixture f(config);
-    f.prober.content["D"] = {"/store/user/u/d/1"};
-    f.prober.silent = {"B", "C", "D"};
-    for (int i = 0; i < 3; ++i) {
-        f.Count("/store/user/u/d/1");
-        Expect(f.last.status == Status::Unknown, "unknown while most sites do not answer");
-    }
-    Expect(f.locator.ActiveSites(false) == 1, "the metric still shows the outage");
-    f.prober.silent.clear();
-    f.Count("/store/user/u/d/1");
-    Expect(f.last.rse == "D", "found at once after the outage");
-}
-
 void Test_RedirectorIsLast() {
     Fixture f;
     f.locator.SetSites({Site("R", true), Site("A"), Site("B")});
@@ -408,9 +258,9 @@ void Test_SilentRedirector() {
     f.prober.content["A"] = {"/store/user/u/d/1"};
     f.prober.content["R"] = {"/store/user/u/d/1", "/store/user/w/d/1"};
     f.Count("/store/user/w/d/8");
-    Expect(f.last.status == Status::Unknown, "unknown if only the redirector has the directory");
+    Expect(f.last.status == Status::Absent, "the silence of a redirector is ignored");
     f.Count("/store/user/w/d/9");
-    Expect(f.last.status == Status::Unknown && f.last.via == Via::Directory, "also for the next file there");
+    Expect(f.last.status == Status::Absent && f.last.via == Via::Directory, "also for the next file there");
     f.Count("/store/user/w/d/1");
     Expect(f.last.status == Status::Found && f.last.redirector, "a file there is still found");
     f.Count("/store/user/w/d/1");
@@ -524,47 +374,6 @@ void Test_NoWaitForAnotherSearch() {
     Expect(f.locator.Locate({"/store/user/u/d/2", false, {}, false, {}})->rse == "A", "and now it is known");
 }
 
-void Test_ASkippedSiteStaysACandidate() {
-    OpenVerifyLocatorConfig config;
-    config.max_unknown = 1;
-    config.retry_site = std::chrono::milliseconds(300);
-    Fixture f(config);
-    f.prober.silent = {"D"};
-    f.Count("/store/user/u/d1/1");
-    f.Count("/store/user/u/d2/1");
-    Expect(f.last.status == Status::Absent && f.last.skipped == std::vector<std::string>{"D"},
-           "the result names the site that was left out");
-    f.prober.silent.clear();
-    f.prober.content["D"] = {"/store/user/u/d2/2"};
-    std::this_thread::sleep_for(std::chrono::milliseconds(350));
-    f.Count("/store/user/u/d2/2");
-    Expect(f.last.rse == "D", "it is asked for the directory when it works again");
-}
-
-void Test_ALateSiteIsNotARedirector() {
-    auto prober = std::make_unique<LateProber>();
-    OpenVerifyLocatorConfig config;
-    config.timeout = std::chrono::milliseconds(50);
-    OpenVerifyLocator locator(*prober, config);
-    locator.SetSites({Site("A"), Site("R", true)});
-    const auto result = locator.Locate("/store/user/u/d/1", false);
-    Expect(result.rse == "A" && result.via == Via::Broadcast && !result.redirector,
-           "a site that answers while the redirector is asked");
-    prober.reset();  // the redirector answers now, and the locator still exists
-}
-
-void Test_ALateNoCounts() {
-    auto prober = std::make_unique<LateProber>();
-    prober->late_answer = Answer::Absent;
-    OpenVerifyLocatorConfig config;
-    config.timeout = std::chrono::milliseconds(50);
-    OpenVerifyLocator locator(*prober, config);
-    locator.SetSites({Site("A"), Site("R", true)});
-    Expect(locator.Locate("/store/user/u/d/1", false).status == Status::Absent,
-           "a site that says no while the redirector is asked");
-    prober.reset();
-}
-
 // The metrics count one request per search as not cached.
 void Test_EachSearchHasItsOwnFlag() {
     Fixture f;
@@ -576,6 +385,154 @@ void Test_EachSearchHasItsOwnFlag() {
     f.locator.Forget("/store/user/u/d/1", false);
     const auto second = f.locator.Locate(request);
     Expect(second && second->stats && second->counted && second->counted != first->counted, "new for a new search");
+}
+
+// The settings of the tests. A site is avoided after 3 missing replies and used again after one reply.
+OpenVerifyHostReliability::Config FastHealth() {
+    OpenVerifyHostReliability::Config health;
+    health.ewma_alpha_success = 1.0;
+    health.min_attempts = 3;
+    health.quarantine_threshold = 0.1;
+    health.recover_threshold = 0.05;
+    health.probe_cooldown = std::chrono::seconds(1);
+    health.failsafe_max_sites = 0;
+    return health;
+}
+
+bool Avoided(const OpenVerifyLocator& locator, const std::string& rse, bool davs = false) {
+    for (const auto& site : locator.SiteStates()) {
+        if (site.rse == rse && site.davs == davs) return site.avoided;
+    }
+    return false;
+}
+
+void Test_OnlyYesAndNoCount() {
+    for (auto kind : {&FakeProber::silent, &FakeProber::refusing, &FakeProber::failing}) {
+        Fixture f;
+        (f.prober.*kind) = {"D"};
+        f.Count("/store/user/u/d1/1");
+        Expect(f.last.status == Status::Absent && f.last.undecided == std::vector<std::string>{"D"},
+               "a site that says neither yes nor no is ignored, and named");
+        Expect(f.Count("/store/user/u/d1/2") == 1 && f.last.status == Status::Absent,
+               "also if it is the only one that could have the directory");
+        (f.prober.*kind) = {"C", "D"};
+        f.Count("/store/user/u/d2/1");
+        Expect(f.last.status == Status::Absent, "half of the sites say no: absent");
+        (f.prober.*kind) = {"B", "C", "D"};
+        f.Count("/store/user/u/d3/1");
+        Expect(f.last.status == Status::Unknown && f.last.undecided.size() == 3, "fewer than half: unknown");
+        Expect(f.Count("/store/user/u/d3/2") == 3 && f.last.status == Status::Unknown, "also for the next file there");
+        f.prober.content["A"] = {"/store/user/u/d4/1"};
+        f.Count("/store/user/u/d4/1");
+        Expect(f.last.status == Status::Found && f.last.undecided.empty(), "one yes is enough");
+    }
+}
+
+void Test_SitesWithoutARuleOrExcludedSaidNothing() {
+    Fixture f;
+    f.Count("/store/user/u/d/1");
+    const auto rest = f.locator.Locate({"/store/user/u/e/1", false, {"A", "B", "C"}, true, {}});
+    Expect(rest->status == Status::Unknown, "one of four sites was asked");
+
+    auto a = Site("A");
+    auto b = Site("B");
+    for (auto* site : {&a, &b}) {
+        site->root->tfc_proto = "p";
+        site->root->tfc = {{"p", "", "/store/data/$1", std::regex("/store/data/(.*)")}};
+    }
+    f.locator.SetSites({a, b, Site("D")});
+    f.Count("/store/user/u/x/1");
+    Expect(f.last.status == Status::Unknown, "two of three have no rule for the path");
+}
+
+void Test_ASearchEndsAtTheDeadline() {
+    auto prober = std::make_unique<HangingProber>();
+    OpenVerifyLocatorConfig config;
+    config.head_start = std::chrono::milliseconds(100);
+    config.timeout = std::chrono::milliseconds(500);
+    std::vector<Answer> answers;
+    config.on_answer = [&](const std::string& rse, bool, Answer answer) {
+        if (rse == "D") answers.push_back(answer);
+    };
+    OpenVerifyLocator locator(*prober, config);
+    locator.SetSites({Site("A"), Site("B"), Site("C"), Site("D"), Site("R", true)});
+    prober->content["A"] = {"/store/user/u/d/1"};
+    prober->mute = {"R"};
+
+    using Clock = OpenVerifyLocator::Clock;
+    auto start = Clock::now();
+    Expect(locator.Locate("/store/user/u/d/1", false).rse == "A" && Clock::now() - start < config.timeout,
+           "a yes ends the search at once");
+    // The usual site has the directory but not this file, so there is a head start before the others are asked.
+    Clock::duration waited{};
+    start = Clock::now();
+    const auto missing = locator.Locate(
+        {"/store/user/u/d/2", false, {}, true, [&](const OpenVerifyLocation&) { waited = Clock::now() - start; }});
+    Expect(missing->status == Status::Absent, "the site that hangs is ignored");
+    Expect(waited >= config.timeout && waited < config.timeout + std::chrono::milliseconds(400),
+           "one deadline for all steps of the search");
+
+    answers.clear();
+    prober->Release(Answer::Found);
+    Expect(!answers.empty() && std::count(answers.begin(), answers.end(), Answer::NoReply) == std::ssize(answers),
+           "an answer after the deadline counts as no reply");
+    prober.reset();  // the locator still exists
+}
+
+void Test_AYesBeforeTheDeadlineWins() {
+    auto prober = std::make_unique<HangingProber>();
+    OpenVerifyLocatorConfig config;
+    config.timeout = std::chrono::seconds(60);
+    OpenVerifyLocator locator(*prober, config);
+    locator.SetSites({Site("A"), Site("B"), Site("C"), Site("D")});
+    std::thread late([&] {
+        while (!prober->Holds()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));  // longer than the head start
+        prober->Release(Answer::Found);
+    });
+    const auto result = locator.Locate("/store/user/u/d/1", false);
+    late.join();
+    Expect(result.status == Status::Found && result.rse == "D", "found although all others said no long before");
+}
+
+void Test_SilentSitesAreAvoided(bool davs) {
+    OpenVerifyLocatorConfig config;
+    config.health = FastHealth();
+    Fixture f(config);
+    f.prober.silent = {"D"};
+    for (int i = 0; i < 2; ++i) f.Count("/store/user/u/d" + std::to_string(i) + "/1", davs);
+    Expect(Avoided(f.locator, "D", davs) && !Avoided(f.locator, "D", !davs) && !Avoided(f.locator, "A", davs),
+           "a site that does not reply is avoided, for this protocol");
+    Expect(f.Count("/store/user/u/e/1", davs) == 6 && f.last.status == Status::Absent, "D is not asked");
+
+    f.prober.silent.clear();
+    f.prober.content["D"] = {"/store/user/u/e/2", "/store/user/u/g/1"};
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    f.Count("/store/user/u/e/2", davs);
+    Expect(f.last.rse == "D", "after the cooldown it is asked again, also for a directory that was checked without it");
+    Expect(!Avoided(f.locator, "D", davs), "and used as before");
+
+    f.prober.refusing = {"A"};
+    f.prober.failing = {"B"};
+    for (int i = 0; i < 5; ++i) f.Count("/store/user/u/h" + std::to_string(i) + "/1", davs);
+    Expect(!Avoided(f.locator, "A", davs) && !Avoided(f.locator, "B", davs), "refusals and errors are replies");
+}
+
+void Test_AnOutageIsNotAnAbsentFile() {
+    OpenVerifyLocatorConfig config;
+    config.health = FastHealth();
+    config.missing_ttl = config.missing_directory_ttl = std::chrono::seconds(0);
+    Fixture f(config);
+    f.prober.content["D"] = {"/store/user/u/d/1"};
+    f.prober.silent = {"A", "B", "C", "D"};
+    for (int i = 0; i < 4; ++i) {
+        f.Count("/store/user/u/d/1");
+        Expect(f.last.status == Status::Unknown, "unknown while no site replies, also when all are avoided");
+    }
+    f.prober.silent.clear();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    f.Count("/store/user/u/d/1");
+    Expect(f.last.rse == "D", "found after the outage");
 }
 
 void Test_NoSites() {
@@ -719,16 +676,16 @@ void Test_ShadowStopsWithPendingStats(const std::string& dir) {
     OpenVerifyLocateService::Config config;
     config.prefixes = {"/store/user"};
     config.workers = 1;
-    config.timeout_seconds = 0;
+    config.timeout_seconds = 1;
     {
-        OpenVerifyLocateService shadow(log, metrics, nullptr, std::make_unique<LateProber>(), config);
-        shadow.SetSites({Site("B"), Site("C")});
+        OpenVerifyLocateService shadow(log, metrics, nullptr, std::make_unique<HangingProber>(), config);
+        shadow.SetSites({Site("B"), Site("D")});
         shadow.Submit("/store/user/u/d/1", false, OpenVerifyRucioLookupResult::Skipped, "stall", "", "");
         shadow.Drain();
     }
     metrics.FlushNow();
     const auto prom = ReadFile(dir + "/metrics.prom");
-    Expect(prom.find("locator_site_left_out{") != std::string::npos && prom.find("no_answer") == std::string::npos,
+    Expect(prom.find("locator_site_health{") != std::string::npos && prom.find("no_reply") == std::string::npos,
            "the end of the prober is not a failure of the sites");
 }
 
@@ -747,13 +704,14 @@ void Test_ShadowIsOffByDefault() {
     unsetenv("XRD_OPENVERIFY_LOCATE");
 }
 
-// Nothing listens on the port, so both probers must report "unknown", also when they are destroyed.
+// Nothing listens on the port, so both probers must report "no reply", also when they are destroyed. The last URL has
+// a wrong scheme.
 void Test_ProbersReportUnreachableSites() {
     std::atomic<int> answers[3]{}, other{0};
     const auto count = [&](int i) {
         return [&, i](Answer answer) {
             ++answers[i];
-            other += answer != Answer::Unknown;
+            other += answer != (i == 2 ? Answer::Error : Answer::NoReply);
         };
     };
     {
@@ -783,13 +741,6 @@ int main() {
     Test_WrongHintStillFindsTheFile();
     Test_MissingFiles();
     Test_MissingEntriesExpire();
-    Test_SilentSites();
-    Test_ASiteThatHungIsFoundAgain(false);
-    Test_ASiteThatHungIsFoundAgain(true);
-    Test_AnswersOfATestedSite();
-    Test_AnUnansweredTestSaysNothing();
-    Test_ARefusalIsASignOfLife();
-    Test_AnOutageIsNotAnAbsentFile();
     Test_RedirectorIsLast();
     Test_SilentRedirector();
     Test_ExcludedSites();
@@ -799,10 +750,14 @@ int main() {
     Test_ARuleCanLackTheDirectory();
     Test_SettledBeforeTheDirectorySearch();
     Test_NoWaitForAnotherSearch();
-    Test_ASkippedSiteStaysACandidate();
-    Test_ALateSiteIsNotARedirector();
-    Test_ALateNoCounts();
     Test_EachSearchHasItsOwnFlag();
+    Test_OnlyYesAndNoCount();
+    Test_SitesWithoutARuleOrExcludedSaidNothing();
+    Test_ASearchEndsAtTheDeadline();
+    Test_AYesBeforeTheDeadlineWins();
+    Test_SilentSitesAreAvoided(false);
+    Test_SilentSitesAreAvoided(true);
+    Test_AnOutageIsNotAnAbsentFile();
     Test_NoSites();
     Test_ConcurrentRequestsShareTheBroadcast();
     Test_RedirectorFilesDoNotQueueUp();

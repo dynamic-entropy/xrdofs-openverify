@@ -273,12 +273,13 @@ class OpenVerifyMetrics {
     // `result` is from OpenVerifyCompareServer, if both found the file.
     void RecordLocateSite(const char* result);
     void RecordLocateDropped();
-    enum class LocateAnswer : size_t { Found, Absent, Refused, NoAnswer, Count };
+    enum class LocateAnswer : size_t { Found, Absent, Refused, Error, NoReply, Count };
     void RecordLocateAnswer(const std::string& rse, bool davs, LocateAnswer answer);
     struct LocateSiteState {
         std::string rse;
         bool davs;
-        bool left_out;
+        double health;
+        bool avoided;
     };
     // Replaces the whole list.
     void SetLocateSites(std::vector<LocateSiteState> sites);
@@ -457,7 +458,7 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_locate_requests[2][std::size(kFallbackReasons)][std::size(kNamespaces)][2]
                                            [std::size(kLocateStatus)]{};
     std::atomic<uint64_t> m_locate_queue[4]{};  // queued, parked, busy workers, all workers
-    static constexpr const char* kSiteAnswers[] = {"found", "absent", "refused", "no_answer"};
+    static constexpr const char* kSiteAnswers[] = {"found", "absent", "refused", "error", "no_reply"};
     static_assert(std::size(kSiteAnswers) == static_cast<size_t>(LocateAnswer::Count));
     mutable std::mutex m_locate_mtx;              // for the next two
     std::vector<LocateSiteState> m_locate_sites;  // sorted

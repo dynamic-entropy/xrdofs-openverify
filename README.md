@@ -281,7 +281,7 @@ XRD_OPENVERIFY_LOCATE=shadow   # or live
 | `XRD_OPENVERIFY_LOCATE` | off | `shadow` or `live`. Needs `XRD_OPENVERIFY_RUCIO=1`. |
 | `XRD_OPENVERIFY_LOCATE_PREFIX` | `/store/user,/store/group,/store/unmerged`; `/store` in live mode | Paths to look for. |
 | `XRD_OPENVERIFY_LOCATE_WORKERS` | `8`; `64` in live mode | Lookups at once. If 1000 more are waiting, new ones are dropped. |
-| `XRD_OPENVERIFY_LOCATE_TIMEOUT` | `10` | Seconds to wait for the answer of a site. |
+| `XRD_OPENVERIFY_LOCATE_TIMEOUT` | `5` | Seconds for a search to find the file (`10` seconds per step in 0.6.0). |
 | `XRD_OPENVERIFY_LOCATE_REDIRECTORS` | `xrootd-cms.infn.it` | Root endpoints in Rucio that are redirectors. They are asked last, and not at all in live mode. |
 
 How it works:
@@ -295,12 +295,14 @@ How it works:
   new directory.
 - A file that is not at the expected site is looked for at all sites. If no site has it, one stat of its
   directory at every site tells where later files of that directory can be (5 minutes).
-- Redirectors never say that a file is missing. If only a redirector has the directory, the file is "unknown".
-- "Absent" needs a clear answer from every site that was asked. Refusals, timeouts and other errors are
-  "unknown". A site that fails to answer 5 times in a row is left out until it answers again. One stat a minute
-  tests it, and the search does not wait for that answer. A refusal (HTTP 401 or 403, or "not authorized" from
-  XRootD) does not count as a failure, because the site can still serve other paths. If more than half of the
-  sites are left out, all are asked again, because the problem is then probably on this host.
+- A search ends when a site has the file, when all sites have replied, or after `XRD_OPENVERIFY_LOCATE_TIMEOUT`.
+  For a missing file, the search for its directory follows, but a client does not wait for that.
+- Only "yes" and "no" count (0.6.1+). Sites that refuse, fail or do not reply in time are ignored. A missing file is
+  "absent" if at least half of all sites said no, else "unknown". A redirector never counts as a site that says no.
+- Sites that often do not reply are avoided (0.6.1+). The locator scores them like the read checks do, with the same
+  `XRD_OPENVERIFY_EWMA_*`, `MIN_ATTEMPTS`, `*_THRESHOLD` and `PROBE_COOLDOWN` settings, but separately: a missing
+  reply is a failure, any reply is a success. An avoided site is asked once per cooldown. These scores have no effect
+  on copies from Rucio and cmsd, and failed read checks have no effect on the locator.
 
 In live mode:
 
@@ -309,7 +311,7 @@ In live mode:
 - A file that was found is checked like a Rucio copy before the client is sent there. At most 3 sites are tried.
   Sites in the client's `tried=` and sites that just failed the check are not asked.
 - An open waits up to 2 seconds. If the search still runs, the client is told to come back after 2 seconds and
-  joins the same search. A search for a missing file takes 10 seconds or more, because every site must answer.
+  joins the same search. A search for a missing file takes up to 5 seconds.
 - Root clients go to cmsd if the file was not found, or after 10 seconds. If the queue is full, they go at once.
 - Failed checks are remembered for 30 seconds instead of 15, so that a client that comes back does not repeat them.
 - HTTP clients never go to cmsd. They get an error if the file was not found, or after 45 seconds.
@@ -317,8 +319,8 @@ In live mode:
   and all writes are not changed, and on a redirector most of them still need cmsd.
 
 With `XRD_OPENVERIFY_AUDIT=1`, disagreements go to `<XRD_OPENVERIFY_AUDIT_PATH>.locate.jsonl`: files that only
-cmsd or only the locator found, and files found at different sites. `skipped_sites` lists the sites that were left
-out and could have a file that only cmsd found (`null` for a cached result). `rucio` is the result of the Rucio lookup. Like the audit log, it contains personal
+cmsd or only the locator found, and files found at different sites. `skipped_sites` lists the sites that
+did not say no and could have a file that only cmsd found (`null` for a cached result). `rucio` is the result of the Rucio lookup. Like the audit log, it contains personal
 LFNs, is only readable by the service account, and needs its own rotation.
 
 The metrics are in [docs/prometheus.md](docs/prometheus.md#locator). Sites without a usable endpoint are in

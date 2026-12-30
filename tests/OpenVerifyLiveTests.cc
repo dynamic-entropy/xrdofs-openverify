@@ -151,7 +151,7 @@ class TableProber : public OpenVerifyStatProber {
         ++m_sites.asked[host];
         const auto& files = m_sites.files[host];
         const auto it = files.lower_bound(path);
-        auto answer = m_sites.down ? Answer::Unknown : Answer::Absent;
+        auto answer = m_sites.down ? Answer::NoReply : Answer::Absent;
         if (it != files.end() && *it == path) answer = Answer::Found;
         if (it != files.end() && it->rfind(path + "/", 0) == 0) answer = Answer::Directory;
         if (!m_sites.hold) {
@@ -351,20 +351,18 @@ void Test_CmsdIsLast() {
     ExpectOpen(d.Open("/store/user/nowhere/1.root"), "error " + std::to_string(ENOENT), "nobody has the file");
 }
 
-// Per site: what it answered, and whether it is left out.
+// Per site: what it answered, how well it replies, and whether it is avoided.
 void Test_SiteMetrics() {
-    Daemon d;
-    const auto left_out = [&](const std::string& site, const std::string& value) {
-        return HasMetric(d, "locator_site_left_out{protocol=\"root\",rse=\"" + site + "\"}" + value,
+    auto config = LiveConfig();
+    config.health.min_attempts = 3;
+    config.health.quarantine_threshold = 0.1;
+    Daemon d(config);
+    const auto metric = [&](const std::string& name, const std::string& site, const std::string& value) {
+        return HasMetric(d, "locator_site_" + name + "{protocol=\"root\",rse=\"" + site + "\"" + value,
                          value.empty() ? "" : "\n");
     };
-    const auto answers = [&](const std::string& site, const std::string& result, const char* end = "\n") {
-        return HasMetric(d, "locator_site_answers_total{protocol=\"root\",rse=\"" + site + "\",result=\"" + result,
-                         end);
-    };
-    Expect(left_out("a", " 0") && left_out("b", " 0"), "0 before the first search");
-    Expect(!HasMetric(d, "locator_site_left_out{protocol=\"root\",rse=\"aaa\"", "") &&
-               HasMetric(d, "locator_site_left_out{protocol=\"davs\",rse=\"aaa\"} 0"),
+    Expect(metric("health", "a", "} 0") && metric("avoided", "a", "} 0"), "good before the first search");
+    Expect(!metric("health", "aaa", "") && HasMetric(d, "locator_site_health{protocol=\"davs\",rse=\"aaa\"} 0"),
            "only for protocols with an endpoint");
     Expect(!HasMetric(d, "locator_site_answers_total{", ""), "no series without answers");
 
@@ -372,21 +370,48 @@ void Test_SiteMetrics() {
     d.Check("b", 1094, "/store/user/u/d/1.root", true);
     d.Open("/store/user/u/d/1.root");
     d.locate->Drain();
-    Expect(answers("b", "found\"} 1") && answers("a", "absent\"} 1") && !answers("a", "found", ""), "answers by site");
+    Expect(
+        metric("answers_total", "b", ",result=\"found\"} 1") && metric("answers_total", "a", ",result=\"absent\"} 1"),
+        "answers by site");
 
     d.sites.down = true;
-    for (int i = 0; i < 3; ++i) d.Open("/store/user/v/d" + std::to_string(i) + "/1.root");  // file and directory
+    for (int i = 0; i < 2; ++i) d.Open("/store/user/v/d" + std::to_string(i) + "/1.root");
     d.locate->Drain();
-    // While all sites are left out, they are asked again.
-    Expect(answers("a", "no_answer\"} 6") && left_out("a", " 1"), "left out after 5 failures, also if still asked");
-    d.sites.down = false;
-    d.Open("/store/user/w/d/1.root");
-    d.locate->Drain();
-    Expect(answers("a", "absent\"} 3") && left_out("a", " 0"), "used again after an answer");
+    // For the file and its directory. The third missing reply is enough.
+    Expect(metric("answers_total", "a", ",result=\"no_reply\"} 3") && metric("avoided", "a", "} 1") &&
+               metric("health", "a", "} 0.142625"),
+           "avoided");
+    Expect(HasMetric(d, "locator_sites{protocol=\"root\"} 0"), "and not in the number of sites");
 
     d.locate->SetSites({Site("a")});
-    Expect(left_out("a", " 0") && !left_out("b", ""), "a site that Rucio no longer lists disappears");
-    Expect(HasMetric(d, "locator_sites{protocol=\"root\"} 1"), "also from the number of sites");
+    Expect(metric("avoided", "a", "} 1") && !metric("avoided", "b", "") && !metric("health", "b", ""),
+           "a site that Rucio no longer lists disappears");
+}
+
+// The health of the read checks decides about copies from Rucio and cmsd. The locator has its own.
+void Test_TheLocatorDoesNotChangeTheReadHealth(bool live) {
+    auto config = LiveConfig();
+    config.live = live;
+    config.health.min_attempts = 1;
+    config.health.quarantine_threshold = 0.01;
+    Daemon d(config);
+    d.sites.down = true;
+    for (int i = 0; i < 30; ++i) {
+        const auto lfn = "/store/user/u/d" + std::to_string(i) + "/1.root";
+        d.CheckCmsd(lfn);
+        d.Open(lfn);
+    }
+    d.locate->Drain();
+    Expect(HasMetric(d, "locator_site_avoided{protocol=\"root\",rse=\"a\"} 1"), "the locator avoids the site");
+    Expect(d.health.Snapshot().empty() && !d.health.AvoidSite("a.example", 1094), "the read health does not know it");
+
+    // Nor the other way round.
+    Daemon e(config);
+    for (int i = 0; i < 30; ++i) e.health.RecordVerifyFailure("a.example", 1094);
+    e.CheckCmsd("/store/user/u/d/1.root");
+    e.Open("/store/user/u/d/1.root");
+    e.locate->Drain();
+    Expect(e.sites.Asked("a") > 0, "a site with failed reads is still asked");
 }
 
 // One request of each search counts as not cached, also if the first client was only told to come back.
@@ -418,7 +443,10 @@ void Test_CachedRequests() {
 }
 
 void Test_MetricsStayWithoutSites() {
-    Daemon d;
+    auto config = LiveConfig();
+    config.health.min_attempts = 3;
+    config.health.quarantine_threshold = 0.1;
+    Daemon d(config);
     Expect(HasMetric(d, "locator_sites{protocol=\"root\"} 5"), "exported before the first search");
     d.sites.down = true;
     for (int i = 0; i < 5; ++i) {
@@ -751,6 +779,8 @@ int main() {
     Test_LocatorBeforeCmsd();
     Test_CmsdIsLast();
     Test_SiteMetrics();
+    Test_TheLocatorDoesNotChangeTheReadHealth(true);
+    Test_TheLocatorDoesNotChangeTheReadHealth(false);
     Test_CachedRequests();
     Test_MetricsStayWithoutSites();
     Test_AnotherSiteThanRucio();

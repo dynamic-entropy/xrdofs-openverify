@@ -678,7 +678,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
         const auto counter = [&](const char* name, const char* help, const char* type = "counter") {
             body << "# HELP " << name << " " << help << "\n# TYPE " << name << " " << type << "\n";
         };
-        const auto sample = [&](const char* name, const std::string& labels, uint64_t value) {
+        const auto sample = [&](const char* name, const std::string& labels, auto value) {
             body << name << "{" << labels << lbl << "} " << value << "\n";
         };
         const auto label = [](const char* key, const char* value) {
@@ -771,18 +771,24 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
         body << name << (m_instance_label.empty() ? "" : "{xrootd_instance=\"" + m_instance_label + "\"}") << " "
              << m_locate_dropped.load(std::memory_order_relaxed) << "\n";
         name = "xrootd_openverify_locator_sites";
-        counter(name, "Sites that the locator can ask. Sites without recent answers are left out.", "gauge");
+        counter(name, "Sites that the locator asks. Those that it avoids are not counted.", "gauge");
         std::lock_guard<std::mutex> lock(m_locate_mtx);
         for (int d = 0; d < 2; ++d) {
             sample(name, protocol(d),
                    std::count_if(m_locate_sites.begin(), m_locate_sites.end(),
-                                 [&](const auto& site) { return site.davs == d && !site.left_out; }));
+                                 [&](const auto& site) { return site.davs == d && !site.avoided; }));
         }
         const auto rse = [&](const std::string& value) { return label("rse", EscapeLabelValue(value).c_str()); };
-        name = "xrootd_openverify_locator_site_left_out";
-        counter(name, "1 if the site failed to answer too often and is left out, else 0.", "gauge");
+        name = "xrootd_openverify_locator_site_health";
+        counter(name, "Score of the missing replies to stats, 0 = good, 1 = bad. Not related to site_ewma_health.",
+                "gauge");
         for (const auto& site : m_locate_sites) {
-            sample(name, protocol(site.davs) + "," + rse(site.rse), site.left_out);
+            sample(name, protocol(site.davs) + "," + rse(site.rse), site.health);
+        }
+        name = "xrootd_openverify_locator_site_avoided";
+        counter(name, "1 if the locator avoids the site because it often does not reply, else 0.", "gauge");
+        for (const auto& site : m_locate_sites) {
+            sample(name, protocol(site.davs) + "," + rse(site.rse), static_cast<int>(site.avoided));
         }
         name = "xrootd_openverify_locator_site_answers_total";
         counter(name, "Answers of the sites to stats. Series appear after the first answer.");
