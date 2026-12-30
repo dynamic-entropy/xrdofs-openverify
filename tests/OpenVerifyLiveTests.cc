@@ -306,6 +306,8 @@ void Test_LocatorBeforeCmsd() {
     Expect(d.Stat(lfn) == "root://b.example:1094/" + lfn && d.cmsd_opens == 0, "also for stat");
     Expect(HasMetric(d, "open_outcome_total{outcome=\"locator_cache\"} 1"), "outcome of the open");
     Expect(HasMetric(d, "checked_total{route=\"locator\",protocol=\"root\",namespace=\"/store/user\"} 1"), "route");
+    Expect(HasMetric(d, "locator_lookups_total{protocol=\"root\",cmsd=\"not_asked\",locator=\"found\"} 1"),
+           "no answer of cmsd");
     Expect(HasMetric(d, "location_source_total{source=\"locator\",disposition=\"cache\"} 1"), "location source");
     Expect(HasMetric(d, "accepted_total{source=\"locator\",disposition=\"cache\",attempt=\"1\"} 1"), "accept");
     Expect(HasMetric(d, "cmsd_fallback_total{reason=\"empty\",protocol=\"root\",outcome=\"other\"} 0"),

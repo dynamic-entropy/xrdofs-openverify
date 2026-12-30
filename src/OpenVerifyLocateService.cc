@@ -42,7 +42,7 @@ OpenVerifyCmsdAnswer CmsdAnswer(const std::string& outcome) {
     if (outcome == "cmsd_unverified" || outcome == "retry_exhausted") return Answer::Unverified;
     if (outcome == "stall") return Answer::Stall;
     if (outcome == "cmsd_error" || outcome == "transit") return Answer::Missing;
-    if (outcome == "http_refused") return Answer::NotAsked;
+    if (outcome == "http_refused" || outcome.starts_with("locator_")) return Answer::NotAsked;
     return Answer::Other;
 }
 

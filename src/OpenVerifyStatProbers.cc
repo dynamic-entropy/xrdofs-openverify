@@ -6,9 +6,13 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
+#include <functional>
+#include <memory>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include "XProtocol/XProtocol.hh"
 #include "XrdCl/XrdClFileSystem.hh"
@@ -19,8 +23,11 @@ using Answer = OpenVerifyStatAnswer;
 using Done = OpenVerifyStatProber::Done;
 
 constexpr int kMaxRedirects = 5;
-constexpr long kConnectionsPerHost = 8;
-constexpr long kIdleConnections = 100;
+constexpr long kConnectionsPerHost = 4;
+// A new TLS connection costs some milliseconds of CPU. A broadcast needs one per site and one per data
+// server, so keep them all. With too few, the threads only do handshakes and the stats time out.
+constexpr long kIdleConnections = 1000;
+constexpr size_t kHttpThreads = 4;
 
 class RootProber {
    public:
@@ -94,10 +101,10 @@ class RootProber {
 
 size_t Discard(char*, size_t size, size_t count, void*) { return size * count; }
 
-// One thread runs all requests, so a broadcast does not need a thread per site.
-class HttpProber {
+// One thread runs many requests, so a broadcast does not need a thread per site.
+class HttpLoop {
    public:
-    HttpProber(const OpenVerifyStatCredentials& credentials, int timeout)
+    HttpLoop(const OpenVerifyStatCredentials& credentials, int timeout)
         : m_cert(credentials.cert), m_key(credentials.key), m_ca_dir(credentials.ca_dir), m_timeout(timeout) {
         const char* proxy = std::getenv("X509_USER_PROXY");
         if (m_cert.empty() && proxy) m_cert = m_key = proxy;
@@ -105,11 +112,11 @@ class HttpProber {
         m_multi = curl_multi_init();
         if (!m_multi) return;
         curl_multi_setopt(m_multi, CURLMOPT_MAX_HOST_CONNECTIONS, kConnectionsPerHost);
-        curl_multi_setopt(m_multi, CURLMOPT_MAXCONNECTS, kIdleConnections);
+        curl_multi_setopt(m_multi, CURLMOPT_MAXCONNECTS, kIdleConnections / static_cast<long>(kHttpThreads));
         m_thread = std::thread([this] { Run(); });
     }
 
-    ~HttpProber() {
+    ~HttpLoop() {
         m_stop = true;
         if (m_multi) curl_multi_wakeup(m_multi);
         if (m_thread.joinable()) m_thread.join();
@@ -207,6 +214,23 @@ class HttpProber {
     std::deque<Request> m_queue;
     std::unordered_map<CURL*, Request> m_active;  // only used by the thread
     std::thread m_thread;
+};
+
+// Splits the sites over some threads. A site stays with its thread, which has the connections to it.
+class HttpProber {
+   public:
+    HttpProber(const OpenVerifyStatCredentials& credentials, int timeout) {
+        for (size_t i = 0; i < kHttpThreads; ++i) m_loops.push_back(std::make_unique<HttpLoop>(credentials, timeout));
+    }
+
+    void Stat(const std::string& pfn, Done done) {
+        const auto start = pfn.find("://") + 3;
+        const auto host = std::string_view(pfn).substr(start, pfn.find('/', start) - start);
+        m_loops[std::hash<std::string_view>{}(host) % m_loops.size()]->Stat(pfn, std::move(done));
+    }
+
+   private:
+    std::vector<std::unique_ptr<HttpLoop>> m_loops;
 };
 
 class NetworkProber : public OpenVerifyStatProber {
