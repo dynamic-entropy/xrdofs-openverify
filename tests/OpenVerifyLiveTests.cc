@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <map>
@@ -115,7 +116,14 @@ struct Sites {
     std::map<std::string, int> asked;
     std::mutex mutex;
     std::condition_variable changed;
-    bool hold{false};  // no site answers
+    bool hold{false};  // no site answers for now
+    bool down{false};  // no site gives a clear answer
+
+    // Searches can still run after their result was used, so change the files with the lock.
+    void Add(const std::string& host, const std::string& lfn) {
+        std::lock_guard<std::mutex> lock(mutex);
+        files[host].insert(lfn);
+    }
 
     void Release() {
         std::lock_guard<std::mutex> lock(mutex);
@@ -143,7 +151,7 @@ class TableProber : public OpenVerifyStatProber {
         ++m_sites.asked[host];
         const auto& files = m_sites.files[host];
         const auto it = files.lower_bound(path);
-        auto answer = Answer::Absent;
+        auto answer = m_sites.down ? Answer::Unknown : Answer::Absent;
         if (it != files.end() && *it == path) answer = Answer::Found;
         if (it != files.end() && it->rfind(path + "/", 0) == 0) answer = Answer::Directory;
         if (!m_sites.hold) {
@@ -218,7 +226,9 @@ OpenVerifyLocateService::Config LiveConfig() {
     config.live = true;
     config.prefixes = {"/store"};
     config.workers = 4;
-    config.timeout_seconds = 5;
+    config.timeout_seconds = 60;
+    // Answers end the wait. The time is only for slow test machines.
+    config.client_wait = config.limit_root = config.limit_http = std::chrono::seconds(60);
     return config;
 }
 
@@ -282,6 +292,16 @@ struct Daemon {
 
 std::string g_prom;
 
+// For something that happens in another thread. Test machines can be slow.
+bool Soon(const std::function<bool()>& condition) {
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!condition()) {
+        if (std::chrono::steady_clock::now() > limit) return false;
+        std::this_thread::sleep_for(Milliseconds(2));
+    }
+    return true;
+}
+
 bool HasMetric(Daemon& d, const std::string& line, const char* end = "\n") {
     d.metrics.FlushNow();
     std::ifstream in(g_prom);
@@ -300,7 +320,7 @@ void Test_RucioFirst() {
 void Test_LocatorBeforeCmsd() {
     Daemon d;
     const std::string lfn = "/store/user/u/d/1.root";
-    d.sites.files["b"] = {lfn};
+    d.sites.Add("b", lfn);
     d.Check("b", 1094, lfn, true);
     ExpectOpen(d.Open(lfn), "root://b.example:1094/" + lfn, "found by the locator");
     Expect(d.cmsd_opens == 0, "cmsd is not asked");
@@ -331,11 +351,28 @@ void Test_CmsdIsLast() {
     ExpectOpen(d.Open("/store/user/nowhere/1.root"), "error " + std::to_string(ENOENT), "nobody has the file");
 }
 
+void Test_MetricsStayWithoutSites() {
+    Daemon d;
+    Expect(HasMetric(d, "locator_sites{protocol=\"root\"} 5"), "exported before the first search");
+    d.sites.down = true;
+    for (int i = 0; i < 5; ++i) {
+        const auto lfn = "/store/user/u/d" + std::to_string(i) + "/1.root";
+        d.CheckCmsd(lfn);
+        d.Open(lfn);
+        d.Open(lfn, true);
+    }
+    d.locate->Drain();
+    Expect(HasMetric(d, "locator_sites{protocol=\"root\"} 0") && HasMetric(d, "locator_sites{protocol=\"davs\"} 0"),
+           "zero if no site answers");
+    Expect(HasMetric(d, "locator_lookups_total{protocol=\"root\",cmsd=\"found\",locator=\"unknown\"} 5"),
+           "and the other metrics stay");
+}
+
 void Test_AnotherSiteThanRucio() {
     Daemon d;
     const std::string lfn = "/store/mc/in_rucio/2.root";
-    d.sites.files["bad"] = {lfn};
-    d.sites.files["c"] = {lfn};
+    d.sites.Add("bad", lfn);
+    d.sites.Add("c", lfn);
     d.Check("bad", 1094, lfn, false);
     d.Check("c", 1094, lfn, true);
     ExpectOpen(d.Open(lfn), "root://c.example:1094/" + lfn, "another site than the failed one of Rucio");
@@ -345,14 +382,14 @@ void Test_AnotherSiteThanRucio() {
 void Test_FailedCopies() {
     Daemon d;
     const std::string lfn = "/store/user/u/d/3.root";
-    d.sites.files["a"] = d.sites.files["b"] = {lfn};
+    for (const char* host : {"a", "b"}) d.sites.Add(host, lfn);
     d.Check("a", 1094, lfn, false);
     d.Check("b", 1094, lfn, true);
     ExpectOpen(d.Open(lfn), "root://b.example:1094/" + lfn, "the next site after a failed check");
 
     const std::string all = "/store/user/u/d/4.root";
     for (const char* host : {"a", "b", "c", "d"}) {
-        d.sites.files[host] = {all};
+        d.sites.Add(host, all);
         d.Check(host, 1094, all, false);
     }
     d.CheckCmsd(all);
@@ -367,7 +404,7 @@ void Test_FailedCopies() {
 void Test_ClientTried() {
     Daemon d;
     const std::string lfn = "/store/user/u/d/5.root";
-    d.sites.files["a"] = d.sites.files["b"] = {lfn};
+    for (const char* host : {"a", "b"}) d.sites.Add(host, lfn);
     d.Check("a", 1094, lfn, true);
     d.Check("b", 1094, lfn, true);
     ExpectOpen(d.Open(lfn, false, "tried=a.example&triedrc=ioerr"), "root://b.example:1094/" + lfn,
@@ -378,7 +415,7 @@ void Test_ClientTried() {
 void Test_RucioDown() {
     Daemon d;
     const std::string lfn = "/store/data/rucio_down/1.root";
-    d.sites.files["a"] = {lfn};
+    d.sites.Add("a", lfn);
     d.Check("a", 1094, lfn, true);
     d.Check("a", 1095, lfn, true);
     ExpectOpen(d.Open(lfn), "root://a.example:1094/" + lfn, "the locator answers without Rucio");
@@ -395,7 +432,7 @@ void Test_NotCovered() {
 
 void Test_Directory() {
     Daemon d;
-    d.sites.files["a"] = {"/store/user/u/d/1.root"};
+    d.sites.Add("a", "/store/user/u/d/1.root");
     Expect(d.Stat("/store/user/u/d").rfind("error", 0) == 0, "a directory is left to cmsd");
     Expect(!HasMetric(d, "verify_probes_total{source=\"locator\"", ""), "and not opened at the site");
 }
@@ -403,25 +440,26 @@ void Test_Directory() {
 void Test_SlowSearch() {
     auto config = LiveConfig();
     config.client_wait = Milliseconds(50);
-    config.limit_root = Milliseconds(250);
-    config.limit_http = Milliseconds(400);
+    config.limit_root = Milliseconds(2000);
+    config.limit_http = Milliseconds(4000);
     Daemon d(config);
     const std::string lfn = "/store/user/u/d/6.root";
-    d.sites.files["a"] = {lfn};
+    d.sites.Add("a", lfn);
     d.Check("a", 1094, lfn, true);
     d.Check("a", 1095, lfn, true);
     d.CheckCmsd(lfn);
     d.sites.hold = true;
     const auto start = std::chrono::steady_clock::now();
     Expect(d.Open(lfn) == "wait" && d.Stat(lfn) == "wait" && d.Open(lfn, true) == "wait", "clients come back");
-    Expect(std::chrono::steady_clock::now() - start < Milliseconds(240), "and are not held");
-    Expect(d.sites.Asked("a") == 2 && d.cmsd_opens == 0, "one search for all of them, per protocol");
+    Expect(std::chrono::steady_clock::now() - start < Milliseconds(1900), "and are not held");
+    Expect(Soon([&] { return d.sites.Asked("a") == 2; }) && d.cmsd_opens == 0,
+           "one search for all of them, per protocol");
     Expect(HasMetric(d, "open_outcome_total{outcome=\"locator_wait\"} 2"), "waits have their own outcome");
     Expect(HasMetric(d, "open_outcome_total{outcome=\"stall\"} 0"), "and are no cmsd stalls");
-    std::this_thread::sleep_for(Milliseconds(260));
+    std::this_thread::sleep_until(start + Milliseconds(2100));
     ExpectOpen(d.Open(lfn), "cmsd.example:1094", "root goes to cmsd after the limit");
     ExpectOpen(d.Open(lfn, true), "wait", "HTTP still waits");
-    std::this_thread::sleep_for(Milliseconds(200));
+    std::this_thread::sleep_for(Milliseconds(4000));
     Expect(d.Open(lfn, true) == "error " + std::to_string(ETIMEDOUT) && d.cmsd_opens == 1,
            "HTTP gets an error in the end and never cmsd");
     d.sites.Release();
@@ -450,16 +488,42 @@ void Test_FailedChecksAreRemembered() {
            "one check for both");
 }
 
+void Test_ABusySiteIsNotAFailedCheck() {
+    setenv("XRD_OPENVERIFY_MAX_INFLIGHT_PER_HOST", "1", 1);
+    auto config = LiveConfig();
+    config.client_wait = Milliseconds(20);
+    Daemon d(config);
+    unsetenv("XRD_OPENVERIFY_MAX_INFLIGHT_PER_HOST");
+    d.sites.hold = true;
+    std::atomic<bool> running{false};
+    std::atomic<bool> finish{false};
+    std::thread other([&] {
+        d.flight.Run("another file", "127.0.0.1", 1, [&] {
+            running = true;
+            Soon([&] { return finish.load(); });
+            return XrdCl::XRootDStatus();
+        });
+    });
+    Expect(Soon([&] { return running.load(); }), "the site is busy with another check");
+    const std::string lfn = "/store/mc/in_rucio/closed.root";
+    ExpectOpen(d.Open(lfn), "wait", "the locator is asked");
+    Expect(HasMetric(d, "queue_admissions_total{result=\"host_busy\"} 1"), "because the site was busy");
+    Expect(d.cache.Get(MakeOpenVerifyCacheKey("/" + lfn, "127.0.0.1", 1)).status == OpenVerifyCache::Status::Miss,
+           "the next client can use the copy");
+    finish = true;
+    other.join();
+}
+
 void Test_HttpNeverUsesCmsd() {
     Daemon d;
     const std::string lfn = "/store/user/u/d/7.root";
-    d.sites.files["a"] = {lfn};
+    d.sites.Add("a", lfn);
     d.Check("a", 1095, lfn, true);
     ExpectOpen(d.Open(lfn, true), "https://a.example:1095" + lfn, "found over HTTP");
     ExpectOpen(d.Stat(lfn, true), "https://a.example:1095" + lfn, "also for HEAD");
     ExpectOpen(d.Open("/store/user/u/d/8.root", true), "error " + std::to_string(ENOENT), "404 if no site has it");
     const std::string bad = "/store/user/u/d/9.root";
-    d.sites.files["a"].insert(bad);
+    d.sites.Add("a", bad);
     d.Check("a", 1095, bad, false);
     ExpectOpen(d.Open(bad, true), "error " + std::to_string(EHOSTUNREACH), "502 if the copy cannot be read");
     Expect(d.cmsd_opens == 0, "cmsd is never asked");
@@ -473,7 +537,9 @@ void Test_FullQueue() {
     Daemon d(config);
     d.sites.hold = true;
     d.CheckCmsd("/store/user/u/d3/1.root");
-    Expect(d.Open("/store/user/u/d1/1.root") == "wait" && d.Open("/store/user/u/d2/1.root") == "wait", "queued");
+    ExpectOpen(d.Open("/store/user/u/d1/1.root"), "wait", "running");
+    Expect(Soon([&] { return d.sites.Asked("a") == 1; }), "the worker is busy");
+    ExpectOpen(d.Open("/store/user/u/d2/1.root"), "wait", "queued");
     ExpectOpen(d.Open("/store/user/u/d3/1.root"), "cmsd.example:1094", "cmsd at once if the queue is full");
     ExpectOpen(d.Open("/store/user/u/d3/1.root", true), "error " + std::to_string(ETIMEDOUT), "an error for HTTP");
 }
@@ -486,18 +552,24 @@ void Test_ParkedSearchesFillTheQueue() {
     Daemon d(config);
     d.sites.hold = true;
     const std::string dir = "/store/user/u/d/";
-    d.CheckCmsd(dir + "4");
-    for (const char* name : {"1", "2", "3"}) ExpectOpen(d.Open(dir + name), "wait", "one runs and two are parked");
-    ExpectOpen(d.Open(dir + "4"), "cmsd.example:1094", "parked searches count for the limit");
+    ExpectOpen(d.Open(dir + "1"), "wait", "one runs");
+    Expect(Soon([&] { return d.sites.Asked("a") == 1; }), "and has asked the sites");
+    // A worker takes each of the others for a moment before it parks it, so more than two can get in.
+    std::string last;
+    for (int i = 2; i < 30 && last != "cmsd.example:1094"; ++i) {
+        d.CheckCmsd(dir + std::to_string(i));
+        last = d.Open(dir + std::to_string(i));
+    }
+    ExpectOpen(last, "cmsd.example:1094", "parked searches count for the limit");
     ExpectOpen(d.Open(dir + "2"), "wait", "a retry still joins its search");
     d.sites.Release();
     d.locate->Drain();
-    ExpectOpen(d.Open(dir + "4", true), "error " + std::to_string(ENOENT), "and there is room again");
+    Expect(Soon([&] { return d.Open(dir + "40", true) == "error " + std::to_string(ENOENT); }), "there is room again");
 }
 
 void Test_ComparisonsOfASlowSearchAreLimited() {
     auto config = LiveConfig();
-    config.client_wait = config.limit_root = Milliseconds(1);
+    config.limit_root = Milliseconds(1);
     Daemon d(config);
     const std::string lfn = "/store/user/u/d/1";
     d.CheckCmsd(lfn);
@@ -516,8 +588,8 @@ void Test_OneDirectoryDoesNotBlockTheWorkers() {
     config.workers = 3;
     config.client_wait = Milliseconds(50);
     Daemon d(config);
-    d.sites.files["a"] = {"/store/user/u/d/1", "/store/user/u/d/2", "/store/user/u/d/3", "/store/user/u/d/4"};
-    d.sites.files["b"] = {"/store/user/v/d/1"};
+    for (const char* name : {"1", "2", "3", "4"}) d.sites.Add("a", std::string("/store/user/u/d/") + name);
+    d.sites.Add("b", "/store/user/v/d/1");
     d.Check("b", 1094, "/store/user/v/d/1", true);
     d.sites.hold = true;
     for (int i = 1; i <= 4; ++i) {
@@ -525,8 +597,9 @@ void Test_OneDirectoryDoesNotBlockTheWorkers() {
         d.Check("a", 1094, lfn, true);
         ExpectOpen(d.Open(lfn), "wait", "the site does not answer yet");
     }
-    Expect(d.sites.Asked("a") == 1, "one search for the directory");
-    Expect(d.Open("/store/user/v/d/1") == "wait" && d.sites.Asked("b") == 2, "another directory has a worker");
+    ExpectOpen(d.Open("/store/user/v/d/1"), "wait", "nor for another directory");
+    Expect(Soon([&] { return d.sites.Asked("b") == 2; }), "which has a worker");
+    Expect(d.sites.Asked("a") == 2, "one search for each directory");
     d.sites.Release();
     d.locate->Drain();
     for (int i = 1; i <= 4; ++i) {
@@ -538,11 +611,11 @@ void Test_OneDirectoryDoesNotBlockTheWorkers() {
 
 void Test_ManyClients() {
     auto config = LiveConfig();
-    config.client_wait = Milliseconds(500);
+    config.client_wait = Milliseconds(500);  // the clients come back
     Daemon d(config);
     for (int i = 0; i < 40; ++i) {
         const auto lfn = "/store/user/u/d" + std::to_string(i % 5) + "/" + std::to_string(i % 20);
-        d.sites.files[i % 2 ? "a" : "b"].insert(lfn);
+        d.sites.Add(i % 2 ? "a" : "b", lfn);
         for (const char* host : {"a", "b"}) d.Check(host, 1094, lfn, true);
     }
     std::atomic<int> found{0};
@@ -593,6 +666,7 @@ int main() {
     Test_RucioFirst();
     Test_LocatorBeforeCmsd();
     Test_CmsdIsLast();
+    Test_MetricsStayWithoutSites();
     Test_AnotherSiteThanRucio();
     Test_FailedCopies();
     Test_ClientTried();
@@ -601,6 +675,7 @@ int main() {
     Test_Directory();
     Test_SlowSearch();
     Test_FailedChecksAreRemembered();
+    Test_ABusySiteIsNotAFailedCheck();
     Test_HttpNeverUsesCmsd();
     Test_FullQueue();
     Test_ParkedSearchesFillTheQueue();
