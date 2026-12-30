@@ -2888,5 +2888,5 @@
   "uid": "openverify-cmsd-readiness",
   "version": 7,
   "weekStart": "",
-  "description": "How much the redirector still needs cmsd. Requires OpenVerify 0.5.20 for shares and namespaces. Counts include repeated opens of the same client. File names stay in the private audit and trace files."
+  "description": "How much the redirector still needs cmsd. Requires OpenVerify 0.5.20 for shares and namespaces, and 0.6.0 for the locator. Counts include repeated opens of the same client. File names stay in the private audit and trace files."
 }

@@ -250,7 +250,7 @@ histogram_quantile(0.99, sum by (le) (rate(xrootd_openverify_locate_rtt_seconds_
 
 ### Locator
 
-Only with `XRD_OPENVERIFY_LOCATE=shadow` or `live` (see the README), after the first list of sites from Rucio.
+From 0.6.0, and only with `XRD_OPENVERIFY_LOCATE=shadow` or `live` (see the README), after the first list of sites from Rucio.
 All names start with `xrootd_openverify_locator`.
 
 | Metric | Labels | Meaning |

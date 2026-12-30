@@ -582,7 +582,7 @@
       "type": "timeseries",
       "id": 214,
       "title": "Redirects by protocol and route",
-      "description": "Checked and unchecked redirects (0.5.20+). davs = HTTP clients, which never go to cmsd from 0.5.21. davs refused = no usable copy, so the client got an error. locator = found by the live locator. ignored = cmsd redirects for RUCIO_IGNORE_PREFIX paths.",
+      "description": "Checked and unchecked redirects (0.5.20+). davs = HTTP clients, which never go to cmsd from 0.5.21. davs refused = no usable copy, so the client got an error. locator = found by the live locator (0.6.0+). ignored = cmsd redirects for RUCIO_IGNORE_PREFIX paths.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

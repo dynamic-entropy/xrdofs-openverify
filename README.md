@@ -266,7 +266,7 @@ The trace captures routing decisions and leaves retry policy unchanged.
 ## Locating files without cmsd
 
 Most files in `/store/user`, `/store/group` and `/store/unmerged` are not in Rucio. The locator finds them
-without cmsd, by asking the sites. It has two modes:
+without cmsd, by asking the sites. It needs 0.6.0 or later and is off by default. It has two modes:
 
 - `shadow`: it runs in the background after each open that Rucio could not answer, and its result is compared
   with that of cmsd. Clients do not notice it.
