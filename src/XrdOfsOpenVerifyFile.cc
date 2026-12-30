@@ -259,6 +259,95 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     const auto client_tried = ParseTriedHosts(opaque);
     // Some sites serve root and https on one port. A result for one says nothing about the other.
     const std::string http_scheme = ClientIsHttp(client) ? "https" : "";
+    // Checks one copy at a site and points the client to it. Sets `accepted` if the client may use it.
+    auto tryCopy = [&](const char* source, const std::string& hostStr, int portVal, const std::string& pfn) {
+        const std::string hostPort = portVal < 0 ? hostStr : hostStr + ":" + std::to_string(portVal);
+        // Verify and redirect with the catalog PFN path (site prefix);
+        // `pathStr` is only the sanitized inbound name for Rucio/cmsd.
+        std::string verify_path = pathStr;
+        if (!pfn.empty()) {
+            const std::string pfn_path = OpenVerifyUrl::PathFromUrl(pfn);
+            if (!pfn_path.empty()) verify_path = pfn_path;
+        }
+
+        ApplyRucioRedirect(error, client, hostStr, portVal, pfn, verify_path);
+        rc = SFS_REDIRECT;
+        OpenVerifyMetrics::RedirectTimer hop(m_metrics);
+
+        const auto key = MakeOpenVerifyCacheKey(verify_path, hostStr, portVal, http_scheme);
+        const auto cached = m_cache.Get(key);
+        // Opaque is only for bearer extraction inside open_verify — never put on the
+        // probe URL (Rucio verifies a concrete PFN; client tried=/gsiusrpxy must not apply).
+
+        switch (cached.status) {
+            case OpenVerifyCache::Status::Miss: {
+                // A fresh positive/negative result is cheaper and more specific than
+                // the site EWMA. Quarantine only applies when we would actually probe.
+                if (m_host_reliability.AvoidSite(hostStr, portVal)) {
+                    ++fallback.quarantined;
+                    addTried(hostPort, fallback.rucio_added);
+                    hop.Avoided("quarantine");
+                    break;
+                }
+                m_metrics.RecordCacheMiss();
+                const auto verify_result = m_single_flight.Run(key, hostStr, portVal, [&]() {
+                    std::string final_host;
+                    int final_port = -1;
+                    std::string fail_stage;
+                    const auto st = open_verify(key, opaque, client, OpenVerifyTimeoutSeconds(), &final_host,
+                                                &final_port, &fail_stage);
+                    if (st.IsOK()) {
+                        m_metrics.RecordVerifySuccess(source, hostStr, portVal, KeyIsHttp(key));
+                        m_host_reliability.RecordVerifySuccess(hostStr, portVal);
+                        // Store DS for metrics/cache completeness; do not rewrite Rucio redirect to it.
+                        m_cache.PutPositive(key, std::chrono::seconds(120), std::move(final_host), final_port);
+                    } else {
+                        const std::string failure_reason =
+                            st.GetErrorMessage().empty() ? "openverify_failure" : st.GetErrorMessage();
+                        m_metrics.RecordVerifyFailure(source, hostStr, portVal, KeyIsHttp(key), failure_reason);
+                        if (debug) {
+                            LogOpenVerifyFail(m_log, source, hostPort, failure_reason, pathStr, fail_stage);
+                        }
+                        if (OpenVerifyFailureAffectsSiteHealth(failure_reason)) {
+                            m_host_reliability.RecordVerifyFailure(hostStr, portVal);
+                        }
+                        m_cache.PutNegative(key, JitteredNegativeTTL(15));
+                    }
+                    return st;
+                });
+
+                FinishVerifyHop(hop, verify_result);
+                if (verify_result.IsOK()) {
+                    accepted = true;
+                    accepted_from_rucio = true;
+                    accept_kind = "verified";
+                    // Keep Rucio gateway redirect already in error (no DIRECT_SERVER rewrite).
+                } else if (IsQueueCapacityReject(verify_result)) {
+                    // Global FIFO congestion: do not tried= / EWMA / negative-cache this site.
+                    // Pass through the current Rucio redirect; attempt index stays this replica.
+                    // Not a verified accept — disposition stays unverified.
+                    accepted = true;
+                    accepted_from_rucio = true;
+                    accept_kind = "unverified";
+                } else {
+                    ++fallback.failed;
+                    addTried(hostPort, fallback.rucio_added);
+                }
+                break;
+            }
+            case OpenVerifyCache::Status::Positive:
+                hop.CacheHitPositive();
+                accepted = true;
+                accepted_from_rucio = true;
+                accept_kind = "cache";
+                break;
+            case OpenVerifyCache::Status::Negative:
+                ++fallback.negative_cache;
+                hop.CacheHitNegative(/*count_as_avoided=*/true);
+                addTried(hostPort, fallback.rucio_added);
+                break;
+        }
+    };
     // --- Rucio-first locate (feature-flagged) ---------------------------------
     // SKIP_PREFIX: no REST and no verify; cmsd still locates (see skip_prefix hop).
     // Observe: no Rucio either, so the client always gets the unchanged cmsd redirect.
@@ -315,93 +404,8 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                     continue;
                 }
 
-                // Verify and redirect with the catalog PFN path (site prefix);
-                // `pathStr` is only the sanitized inbound name for Rucio/cmsd.
-                std::string verify_path = pathStr;
-                if (!cand.pfn.empty()) {
-                    const std::string pfn_path = OpenVerifyUrl::PathFromUrl(cand.pfn);
-                    if (!pfn_path.empty()) verify_path = pfn_path;
-                }
-
-                ApplyRucioRedirect(error, client, hostStr, portVal, cand.pfn, verify_path);
-                rc = SFS_REDIRECT;
                 ++rucio_sites_tried;
-                OpenVerifyMetrics::RedirectTimer hop(m_metrics);
-
-                const auto key = MakeOpenVerifyCacheKey(verify_path, hostStr, portVal, http_scheme);
-                const auto cached = m_cache.Get(key);
-                // Opaque is only for bearer extraction inside open_verify — never put on the
-                // probe URL (Rucio verifies a concrete PFN; client tried=/gsiusrpxy must not apply).
-
-                switch (cached.status) {
-                    case OpenVerifyCache::Status::Miss: {
-                        // A fresh positive/negative result is cheaper and more specific than
-                        // the site EWMA. Quarantine only applies when we would actually probe.
-                        if (m_host_reliability.AvoidSite(hostStr, portVal)) {
-                            ++fallback.quarantined;
-                            addTried(hostPort, fallback.rucio_added);
-                            hop.Avoided("quarantine");
-                            break;
-                        }
-                        m_metrics.RecordCacheMiss();
-                        const auto verify_result = m_single_flight.Run(key, hostStr, portVal, [&]() {
-                            std::string final_host;
-                            int final_port = -1;
-                            std::string fail_stage;
-                            const auto st = open_verify(key, opaque, client, OpenVerifyTimeoutSeconds(), &final_host,
-                                                        &final_port, &fail_stage);
-                            if (st.IsOK()) {
-                                m_metrics.RecordVerifySuccess("rucio", hostStr, portVal, KeyIsHttp(key));
-                                m_host_reliability.RecordVerifySuccess(hostStr, portVal);
-                                // Store DS for metrics/cache completeness; do not rewrite Rucio redirect to it.
-                                m_cache.PutPositive(key, std::chrono::seconds(120), std::move(final_host), final_port);
-                            } else {
-                                const std::string failure_reason =
-                                    st.GetErrorMessage().empty() ? "openverify_failure" : st.GetErrorMessage();
-                                m_metrics.RecordVerifyFailure("rucio", hostStr, portVal, KeyIsHttp(key), failure_reason);
-                                if (debug) {
-                                    LogOpenVerifyFail(m_log, "rucio", hostPort, failure_reason, pathStr, fail_stage);
-                                }
-                                if (OpenVerifyFailureAffectsSiteHealth(failure_reason)) {
-                                    m_host_reliability.RecordVerifyFailure(hostStr, portVal);
-                                }
-                                m_cache.PutNegative(key, JitteredNegativeTTL(15));
-                            }
-                            return st;
-                        });
-
-                        FinishVerifyHop(hop, verify_result);
-                        if (verify_result.IsOK()) {
-                            accepted = true;
-                            accepted_from_rucio = true;
-                            accept_kind = "verified";
-                            // Keep Rucio gateway redirect already in error (no DIRECT_SERVER rewrite).
-                        } else if (IsQueueCapacityReject(verify_result)) {
-                            // Global FIFO congestion: do not tried= / EWMA / negative-cache this site.
-                            // Pass through the current Rucio redirect; attempt index stays this replica.
-                            // Not a verified accept — disposition stays unverified.
-                            accepted = true;
-                            accepted_from_rucio = true;
-                            accept_kind = "unverified";
-                        } else {
-                            ++fallback.failed;
-                            addTried(hostPort, fallback.rucio_added);
-                        }
-                        break;
-                    }
-                    case OpenVerifyCache::Status::Positive:
-                        hop.CacheHitPositive();
-                        accepted = true;
-                        accepted_from_rucio = true;
-                        accept_kind = "cache";
-                        break;
-                    case OpenVerifyCache::Status::Negative:
-                        ++fallback.negative_cache;
-                        hop.CacheHitNegative(/*count_as_avoided=*/true);
-                        addTried(hostPort, fallback.rucio_added);
-                        break;
-                }
-
+                tryCopy("rucio", hostStr, portVal, cand.pfn);
                 if (accepted) {
                     if (!m_locate_only) m_metrics.RecordRucioGeo(cand.geo);
                     if (fallback.trace) fallback.gateway = hostPort;
