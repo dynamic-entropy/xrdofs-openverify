@@ -86,10 +86,11 @@ class LateProber : public OpenVerifyStatProber {
             m_held.erase(late);
             m_held.emplace(pfn, std::move(done));
             lock.unlock();
-            return answer(Answer::Found);
+            return answer(late_answer);
         }
         m_held.emplace(pfn, std::move(done));
     }
+    Answer late_answer{Answer::Found};
 
    private:
     std::mutex m_mutex;
@@ -549,6 +550,18 @@ void Test_ALateSiteIsNotARedirector() {
     prober.reset();  // the redirector answers now, and the locator still exists
 }
 
+void Test_ALateNoCounts() {
+    auto prober = std::make_unique<LateProber>();
+    prober->late_answer = Answer::Absent;
+    OpenVerifyLocatorConfig config;
+    config.timeout = std::chrono::milliseconds(50);
+    OpenVerifyLocator locator(*prober, config);
+    locator.SetSites({Site("A"), Site("R", true)});
+    Expect(locator.Locate("/store/user/u/d/1", false).status == Status::Absent,
+           "a site that says no while the redirector is asked");
+    prober.reset();
+}
+
 void Test_NoSites() {
     Fixture f;
     f.locator.SetSites({});
@@ -756,6 +769,7 @@ int main() {
     Test_NoWaitForAnotherSearch();
     Test_ASkippedSiteStaysACandidate();
     Test_ALateSiteIsNotARedirector();
+    Test_ALateNoCounts();
     Test_NoSites();
     Test_ConcurrentRequestsShareTheBroadcast();
     Test_RedirectorFilesDoNotQueueUp();

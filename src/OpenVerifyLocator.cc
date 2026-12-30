@@ -71,6 +71,9 @@ struct OpenVerifyLocator::Wave {
     // Asked sites that did not say that they lack the path.
     std::vector<std::string> NotAbsent() {
         std::lock_guard<std::mutex> lock(mutex);
+        return NotAbsentLocked();
+    }
+    std::vector<std::string> NotAbsentLocked() const {
         std::vector<std::string> out;
         for (const auto& rse : asked) {
             if (!Contains(absent, rse)) out.push_back(rse);
@@ -280,7 +283,6 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
         if (ask([&](const auto& site) { return !redirector(site); })) ++result.file_broadcasts;
         rse = wave->Wait(m_config.timeout, Until::FirstFound);
     }
-    const auto unclear = wave->NotAbsent();
     if (rse.empty() && ask([&](const auto& site) {
             return redirector(site) && (!checked || Contains(checked->candidates, site.rse));
         })) {
@@ -312,7 +314,12 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
     // Sites that were left out do not make the result unknown, because some site is nearly always down. They are
     // in `skipped`, and HowToUse() asks them all when it is more than half of them.
     bool only_redirector = checked && checked->only_redirector;
-    result.status = unclear.empty() && !only_redirector ? Status::Absent : Status::Unknown;
+    // The silence of a redirector says nothing. Answers that came while it was asked count.
+    const auto unclear = wave->NotAbsent();
+    const bool all_absent = std::none_of(sites->begin(), sites->end(), [&](const auto& site) {
+        return !redirector(site) && Contains(unclear, site.rse);
+    });
+    result.status = all_absent && !only_redirector ? Status::Absent : Status::Unknown;
     if (!checked) {
         // Only a redirector can still change the result.
         if (request.settled && std::none_of(sites->begin(), sites->end(), redirector)) {
@@ -328,8 +335,9 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
             CheckedDirectory known;
             size_t redirectors = 0;
             {
-                const auto candidates = directory_wave->NotAbsent();
+                // One lock for everything: a site that is tested can answer now, and moves from skipped to asked.
                 std::lock_guard<std::mutex> lock(directory_wave->mutex);
+                const auto candidates = directory_wave->NotAbsentLocked();
                 for (const auto& site : *sites) {
                     const bool has = Contains(directory_wave->found, site.rse);
                     redirectors += has && redirector(site);
