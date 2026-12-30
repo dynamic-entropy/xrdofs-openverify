@@ -371,7 +371,7 @@
         "x": 12,
         "y": 1
       },
-      "description": "The file was not found, and at least one site did not say no. Section 05 shows which sites do not answer.",
+      "description": "The file was not found, and less than half of all sites said no. If this is not rare, most sites cannot be asked from this host. Section 05 shows what they answer.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -635,7 +635,7 @@
         "x": 12,
         "y": 5
       },
-      "description": "absent: every site that was asked said no. unknown: not found, and at least one site gave no clear answer. directory: the path is a directory.",
+      "description": "absent: not found, and at least half of all sites said no. unknown: not found, and fewer sites said no. directory: the path is a directory.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1546,7 +1546,7 @@
         "x": 0,
         "y": 46
       },
-      "description": "Only lookups that sent stats. Files that no site has take longest, because every site must answer. All protocols.",
+      "description": "Only lookups that sent stats. Files that no site has take longest: the search ends when all sites have replied or after XRD_OPENVERIFY_LOCATE_TIMEOUT (5 seconds). The search for the directory of a missing file is included. All protocols.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1955,7 +1955,7 @@
         "x": 0,
         "y": 65
       },
-      "description": "A site that fails to answer 5 times in a row is left out until it answers again. It is tested once a minute. Refusals do not count. No data means that the locator is off or has no list of sites from Rucio.",
+      "description": "Sites with an endpoint that the locator does not avoid. It avoids sites that often do not reply, and asks them once per XRD_OPENVERIFY_PROBE_COOLDOWN (1 minute). This has no effect on where clients are sent for copies from Rucio and CMSD. No data means that the locator is off or has no list of sites from Rucio.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2043,7 +2043,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Sites that keep files unknown",
+      "title": "Sites that say neither yes nor no",
       "id": 22,
       "gridPos": {
         "h": 9,
@@ -2051,7 +2051,7 @@
         "x": 12,
         "y": 65
       },
-      "description": "Stats that were refused or got no answer, the 5 highest in the selected range. If one site that a search waits for does not say no, a missing file is unknown and not absent. Refusals never lead to a site being left out. A redirector never answers for a missing file, so it can be listed although it works. Needs 0.6.1.",
+      "description": "Stats that were refused, failed or got no reply in time, the 5 highest in the selected range. These sites are ignored, so a file that only they have is not found. A redirector never answers for a missing file, so it can be listed although it works. Needs 0.6.1.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2063,7 +2063,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (rse, protocol, result)(rate(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",result=~\"no_answer|refused\"}[$__rate_interval])) and on(rse, protocol, result) topk(5, sum by (rse, protocol, result)(increase(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",result=~\"no_answer|refused\"}[$__range] @ end())))",
+          "expr": "sum by (rse, protocol, result)(rate(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",result=~\"no_reply|refused|error\"}[$__rate_interval])) and on(rse, protocol, result) topk(5, sum by (rse, protocol, result)(increase(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",result=~\"no_reply|refused|error\"}[$__range] @ end())))",
           "legendFormat": "{{rse}} {{protocol}} {{result}}",
           "editorMode": "code",
           "instant": false,
@@ -2120,7 +2120,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Stats that the locator sent. Refused: the site works, but does not say if it has the file. No answer: a timeout or an error. Left out: the last 5 stats got no answer, so searches do not wait for the site. Sites that only answer absent have none of the searched files. Needs 0.6.1.",
+      "description": "Stats that the locator sent. Only found and absent count for a search. Refused: the site does not let the locator look. Error: another error from the site. No reply: no connection, or no answer before the deadline. Health score: 0 = good, 1 = bad, rises with missing replies. Avoided: asked only once a minute because of the score. The scores have no effect on copies from Rucio and CMSD. Sites that only answer absent have none of the searched files. Needs 0.6.1.",
       "targets": [
         {
           "datasource": {
@@ -2164,7 +2164,7 @@
             "uid": "${datasource}"
           },
           "refId": "D",
-          "expr": "sum by (rse, protocol)(increase(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",result=\"no_answer\"}[$__range]))",
+          "expr": "sum by (rse, protocol)(increase(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",result=\"error\"}[$__range]))",
           "editorMode": "code",
           "instant": true,
           "range": false,
@@ -2176,7 +2176,7 @@
             "uid": "${datasource}"
           },
           "refId": "E",
-          "expr": "100 * sum by (rse, protocol)(increase(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",result=\"no_answer\"}[$__range])) / (sum by (rse, protocol)(increase(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__range])) > 0)",
+          "expr": "sum by (rse, protocol)(increase(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",result=\"no_reply\"}[$__range]))",
           "editorMode": "code",
           "instant": true,
           "range": false,
@@ -2188,7 +2188,31 @@
             "uid": "${datasource}"
           },
           "refId": "F",
-          "expr": "max by (rse, protocol)(xrootd_openverify_locator_site_left_out{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"})",
+          "expr": "100 * sum by (rse, protocol)(increase(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",result=\"no_reply\"}[$__range])) / (sum by (rse, protocol)(increase(xrootd_openverify_locator_site_answers_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__range])) > 0)",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "G",
+          "expr": "max by (rse, protocol)(xrootd_openverify_locator_site_health{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"})",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "H",
+          "expr": "max by (rse, protocol)(xrootd_openverify_locator_site_avoided{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"})",
           "editorMode": "code",
           "instant": true,
           "range": false,
@@ -2205,7 +2229,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "No answer share"
+              "options": "No reply share"
             },
             "properties": [
               {
@@ -2221,7 +2245,19 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Left out now"
+              "options": "Health score"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Avoided now"
             },
             "properties": [
               {
@@ -2236,7 +2272,7 @@
                         "index": 0
                       },
                       "1": {
-                        "text": "left out",
+                        "text": "avoided",
                         "color": "red",
                         "index": 1
                       }
@@ -2258,7 +2294,7 @@
         "showHeader": true,
         "sortBy": [
           {
-            "displayName": "No answer",
+            "displayName": "No reply",
             "desc": true
           }
         ]
@@ -2280,9 +2316,11 @@
               "Value #A": "Found",
               "Value #B": "Absent",
               "Value #C": "Refused",
-              "Value #D": "No answer",
-              "Value #E": "No answer share",
-              "Value #F": "Left out now"
+              "Value #D": "Error",
+              "Value #E": "No reply",
+              "Value #F": "No reply share",
+              "Value #G": "Health score",
+              "Value #H": "Avoided now"
             },
             "indexByName": {
               "rse": 0,
@@ -2292,7 +2330,9 @@
               "Value #C": 4,
               "Value #D": 5,
               "Value #E": 6,
-              "Value #F": 7
+              "Value #F": 7,
+              "Value #G": 8,
+              "Value #H": 9
             }
           }
         }
