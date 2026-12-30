@@ -53,6 +53,10 @@ class OpenVerifyCache {
     void PutNegative(const std::string& key, std::chrono::seconds ttl,
                      std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
+    // Keeps a positive result that is still valid.
+    void PutNegativeUnlessPositive(const std::string& key, std::chrono::seconds ttl,
+                                   std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+
     void Expire(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
     void Reset();
@@ -70,6 +74,7 @@ class OpenVerifyCache {
     static std::size_t MaxFromEnv();
     static std::string NormalizeKey(const std::string& key);
     void EvictOverflowLocked();
+    void PutNegativeLocked(const std::string& norm, std::chrono::steady_clock::time_point expiry);
 
     std::size_t m_max_entries{0};
 

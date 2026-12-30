@@ -129,10 +129,24 @@ void OpenVerifyCache::PutNegative(const std::string& key, std::chrono::seconds t
     const std::string norm = NormalizeKey(key);
     if (norm.empty()) return;
     const std::unique_lock lk(m_mutex);
+    PutNegativeLocked(norm, now + ttl);
+}
+
+void OpenVerifyCache::PutNegativeUnlessPositive(const std::string& key, std::chrono::seconds ttl,
+                                                std::chrono::steady_clock::time_point now) {
+    const std::string norm = NormalizeKey(key);
+    if (norm.empty()) return;
+    const std::unique_lock lk(m_mutex);
+    const auto it = m_map.find(norm);
+    if (it != m_map.end() && it->second.status == Status::Positive && now < it->second.expiry) return;
+    PutNegativeLocked(norm, now + ttl);
+}
+
+void OpenVerifyCache::PutNegativeLocked(const std::string& norm, std::chrono::steady_clock::time_point expiry) {
     auto it = m_map.find(norm);
     if (it != m_map.end()) {
         it->second.status = Status::Negative;
-        it->second.expiry = now + ttl;
+        it->second.expiry = expiry;
         it->second.final_host.clear();
         it->second.final_port = -1;
         m_lru.splice(m_lru.begin(), m_lru, it->second.lru_it);
@@ -141,7 +155,7 @@ void OpenVerifyCache::PutNegative(const std::string& key, std::chrono::seconds t
     m_lru.push_front(norm);
     Entry e;
     e.status = Status::Negative;
-    e.expiry = now + ttl;
+    e.expiry = expiry;
     e.final_port = -1;
     e.lru_it = m_lru.begin();
     m_map.emplace(norm, std::move(e));

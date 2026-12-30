@@ -58,6 +58,11 @@ bool IsCleartextBearerReject(const XrdCl::XRootDStatus& st) {
     return st.GetErrorMessage() == "openverify_cleartext_bearer";
 }
 
+// The copy was not checked, so nothing is known about it.
+bool WasNotChecked(const XrdCl::XRootDStatus& st) {
+    return st.GetErrorMessage() == "openverify_host_busy" || IsCleartextBearerReject(st);
+}
+
 // A check over http has the scheme in its key.
 bool KeyIsHttp(const std::string& key) { return key.rfind("https://", 0) == 0 || key.rfind("http://", 0) == 0; }
 
@@ -350,7 +355,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 } else {
                     ++fallback.failed;
                     addTried(hostPort, added);
-                    failed_checks.push_back(key);
+                    if (!WasNotChecked(verify_result)) failed_checks.push_back(key);
                 }
                 break;
             }
@@ -469,9 +474,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     }
     if (use_locator && !accepted) {
         // The checks can take longer than their results are kept, so the first ones may have expired.
-        for (const auto& key : failed_checks) {
-            if (m_cache.Get(key).status != OpenVerifyCache::Status::Positive) m_cache.PutNegative(key, kFailedCheckTTL);
-        }
+        for (const auto& key : failed_checks) m_cache.PutNegativeUnlessPositive(key, kFailedCheckTTL);
     }
     const bool locator_wait = use_locator && !accepted && rc > 0;
     m_found_by_locator = accepted_from_locator;

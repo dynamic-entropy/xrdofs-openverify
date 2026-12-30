@@ -41,6 +41,20 @@ void Test_NegativePutAndGet() {
     Expect(cache.Get(key, t0).status == OpenVerifyCache::Status::Negative, "NegativePutAndGet: should be negative");
 }
 
+void Test_NegativeUnlessPositive() {
+    OpenVerifyCache cache;
+    const auto t0 = Clock::time_point{};
+    const auto key = MakeOpenVerifyCacheKey("/a/b", "h", 1);
+    const auto after = [&](int seconds) { return t0 + std::chrono::seconds(seconds); };
+    cache.PutPositive(key, std::chrono::seconds(10), t0);
+    cache.PutNegativeUnlessPositive(key, std::chrono::seconds(30), after(9));
+    Expect(cache.Get(key, after(9)).status == OpenVerifyCache::Status::Positive, "a valid positive result stays");
+    cache.PutNegativeUnlessPositive(key, std::chrono::seconds(30), after(10));
+    Expect(cache.Get(key, after(39)).status == OpenVerifyCache::Status::Negative, "an expired one is replaced");
+    cache.PutNegativeUnlessPositive(key, std::chrono::seconds(30), after(20));
+    Expect(cache.Get(key, after(49)).status == OpenVerifyCache::Status::Negative, "a negative one is extended");
+}
+
 void Test_TtlExpiryViaNow() {
     OpenVerifyCache cache;
     const auto t0 = Clock::time_point{};
@@ -156,6 +170,7 @@ int main() {
     Test_MissInitially();
     Test_PositivePutAndGet();
     Test_NegativePutAndGet();
+    Test_NegativeUnlessPositive();
     Test_TtlExpiryViaNow();
     Test_PathSegmentationAndNormalization();
     Test_HostPortIsolation();
