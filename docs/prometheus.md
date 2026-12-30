@@ -16,7 +16,7 @@ existing dashboard without that variable leaves `${DS_PROMETHEUS}` as a literal 
 |------|----------|
 | [`docs/grafana/openverify-developer.json`](grafana/openverify-developer.json) | Plugin internals: result cache, check queue, timing, Rucio connections |
 | [`docs/grafana/openverify-cms-ops.json`](grafana/openverify-cms-ops.json) | CMS ops: where each open was sent, whether that was checked, and which sites fail |
-| [`docs/grafana/openverify-cmsd-readiness.json`](grafana/openverify-cmsd-readiness.json) | CMSD retirement readiness (0.5.20+): dependency and its trend, why cmsd was asked, requests other than read opens, bypassed paths and audit writes |
+| [`docs/grafana/openverify-cmsd-readiness.json`](grafana/openverify-cmsd-readiness.json) | CMSD retirement readiness (0.5.20+): dependency and its trend, why cmsd was asked, requests other than read opens, bypassed paths, audit writes and the shadow locator (0.6.0+) |
 
 For **CMSD retirement readiness**, select the scrape target and XRootD instance.
 The protocol filter applies to the routing panels. The rows on other requests,
@@ -246,6 +246,32 @@ clamp_min(
 histogram_quantile(0.50, sum by (le) (rate(xrootd_openverify_locate_rtt_seconds_bucket{source="rucio"}[5m])))
 histogram_quantile(0.95, sum by (le) (rate(xrootd_openverify_locate_rtt_seconds_bucket{source="rucio"}[5m])))
 histogram_quantile(0.99, sum by (le) (rate(xrootd_openverify_locate_rtt_seconds_bucket{source="rucio"}[5m])))
+```
+
+### Shadow locator
+
+Only with `XRD_OPENVERIFY_LOCATE=shadow` (see the README), after the first list of sites from Rucio. All names
+start with `xrootd_openverify_shadow_locate`.
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `_total` | `protocol`, `cmsd`, `locator` | Lookups by the answer of cmsd (`found`, `unverified`, `stall`, `missing`, `not_asked`, `other`) and of the locator (`found`, `absent`, `unknown`). `not_asked` is an HTTP client. `missing` is any cmsd error. |
+| `_via_total` | `protocol`, `via`, `locator` | The step that settled the lookup: `file_cache`, `directory`, `hint`, `broadcast` or `redirector`. |
+| `_stats_total` | `protocol` | Stats sent to sites. |
+| `_broadcasts_total` | `protocol`, `target` | Stats sent to all sites, for a `file` or for its `directory`. |
+| `_site_total` | `result` | Files that both found, with the server compared as in `rucio_cmsd_compare_total`. |
+| `_seconds` | `source` | Time of a lookup that sent stats. |
+| `_dropped_total` | | Lookups dropped because the queue was full. |
+| `_sites` | `protocol` | Sites that can be asked. Sites without recent answers are left out. |
+
+```promql
+# Share of the files found by cmsd that the locator finds too
+sum(rate(xrootd_openverify_shadow_locate_total{cmsd="found",locator="found"}[1h]))
+  / sum(rate(xrootd_openverify_shadow_locate_total{cmsd="found"}[1h]))
+
+# Stats per lookup. A broadcast for every open would be about 75.
+sum(rate(xrootd_openverify_shadow_locate_stats_total[1h]))
+  / sum(rate(xrootd_openverify_shadow_locate_total[1h]))
 ```
 
 ### Accept attempt (retry depth)
