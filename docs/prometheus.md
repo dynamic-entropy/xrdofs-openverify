@@ -66,7 +66,7 @@ once a host has a verify outcome recorded).
 - `xrootd_openverify_verify_rtt_seconds` (histogram by `result` = `success` | `failure`)
 - `xrootd_openverify_cmsd_stalls_total` / `cmsd_stall_seconds_total` (event rate / configured stall seconds sum; not a latency histogram)
 - `xrootd_openverify_opens_total` (one sample per plugin `open()` that entered OpenVerify)
-- `xrootd_openverify_open_outcome_total` (`outcome` = `rucio_verified` \| `rucio_cache` \| `rucio_unverified` \| `cmsd_verified` \| `cmsd_cache` \| `cmsd_unverified` \| `transit` \| `skip` \| `stall` \| `retry_exhausted` \| `observe` \| `cmsd_error` \| `cmsd_ok` \| `other`; the outcomes partition `opens_total`)
+- `xrootd_openverify_open_outcome_total` (`outcome` = `rucio_verified` \| `rucio_cache` \| `rucio_unverified` \| `cmsd_verified` \| `cmsd_cache` \| `cmsd_unverified` \| `transit` \| `skip` \| `locator_verified` \| `locator_cache` \| `locator_unverified` \| `locator_wait` \| `stall` \| `retry_exhausted` \| `observe` \| `cmsd_error` \| `cmsd_ok` \| `other`; the outcomes partition `opens_total`)
 - `xrootd_openverify_accepted_total` (`source` = `rucio` \| `cmsd` \| `xrootd` \| `skip`; `disposition` = `verified` \| `cache` on rucio/cmsd, `passthrough` on xrootd/skip; cmsd `attempt` = redirect candidate `1`|`2`|`3`; rucio `attempt` = ordered replica that passed verify or the positive cache `1`…`4`|`5+`; xrootd/skip `attempt` = `1`). Unverified queue/cleartext pass-through is not an accept.
 - `xrootd_openverify_static_fallback_total` (`fallback` = `transit` — static `xrootd.redirect` ENOENT hop, no verify)
 - `xrootd_openverify_skip_prefix_total` (`reason` = matched `XRD_OPENVERIFY_SKIP_PREFIX`, e.g. `/store/test/xrootd`)
@@ -167,7 +167,7 @@ name ending in `_Tape`) before try-order. PFN try-order is selected by
 | `rucio_exhausted_total` | (instance) | Lookup `ok` but no PFN accepted (verify/cache/quarantine/`tried=`); fall through to cmsd. From 0.5.17 opens that end in a cmsd stall do not count, because the client opens the file again every few seconds and each repeat counted. `cmsd_fallback_total{reason="exhausted",outcome="stall"}` has them. The recovery ratio is higher than before for the same reason |
 | `rucio_exhausted_recovered_total` | (instance) | Subset of exhaust where **cmsd openverify then accepted** (Rucio failed, cmsd saved the open) |
 | `rucio_cmsd_compare_total` | `result=overlap\|same_domain\|catalog_disagree\|unknown` | Data server behind the cmsd accept vs the Rucio hosts (sum = recovered). `overlap` = Rucio listed that server; `same_domain` = Rucio listed another host of its domain, usually the gateway of the same site, but sites can share a domain (`in2p3.fr`); `catalog_disagree` = no listed host in that domain; `unknown` = no name to compare, for example an IP address. Before 0.5.17 this compared the regional redirector that cmsd names, so nearly every sample was `catalog_disagree`. |
-| `requests_total` | `request=stat\|locate\|dirlist\|checksum\|statfs\|xattr\|prepare\|plugin\|modify\|open_write`, `result=rucio\|http_refused\|redirect\|stall\|ok\|enoent\|error`, `namespace` | Requests other than read opens. The plugin forwards them to XRootD, except those of HTTP clients. It redirects their `stat` (`HEAD`, `PROPFIND`) and `checksum` to a checked Rucio copy (`result=rucio`) and refuses everything else (`result=http_refused`, 0.5.21+; 0.5.19 counted `HEAD` redirects as `redirect` and also in `rucio_lookups_total`). On a redirector cmsd answers them, except `dirlist`, which XRootD reads from the local disk unless `ofs.dirlist remote` is set. `modify` = chmod, mkdir, mv, rm, rmdir, truncate. `xattr` and `plugin` mostly report namespace `other`. `enoent` may become a static redirect (transit). A client that is told to wait asks again, so count `stall` separately. Series appear after the first request (0.5.17+) |
+| `requests_total` | `request=stat\|locate\|dirlist\|checksum\|statfs\|xattr\|prepare\|plugin\|modify\|open_write`, `result=rucio\|locator\|locator_wait\|http_refused\|redirect\|stall\|ok\|enoent\|error`, `namespace` | Requests other than read opens. The plugin forwards them to XRootD, except those of HTTP clients. It redirects their `stat` (`HEAD`, `PROPFIND`) and `checksum` to a checked Rucio copy (`result=rucio`) and refuses everything else (`result=http_refused`, 0.5.21+; 0.5.19 counted `HEAD` redirects as `redirect` and also in `rucio_lookups_total`). On a redirector cmsd answers them, except `dirlist`, which XRootD reads from the local disk unless `ofs.dirlist remote` is set. `modify` = chmod, mkdir, mv, rm, rmdir, truncate. `xattr` and `plugin` mostly report namespace `other`. `enoent` may become a static redirect (transit). A client that is told to wait asks again, so count `stall` separately. Series appear after the first request (0.5.17+) |
 | `rucio_curl_tcp_total` | `result=reused\|new` | After each Rucio HTTP transfer: `CURLINFO_NUM_CONNECTS==0` (TCP reuse) vs new connect |
 | `rucio_curl_handle_total` | `result=reused\|new` | Easy handle from idle pool vs freshly `curl_easy_init` (pool growth) |
 | `rucio_curl_pool_handles` | (instance) | Current easy handles in the pool (warm min … max) |
@@ -214,7 +214,7 @@ Static `xrootd` accepts (transit) are successful pass-throughs, not errors.
 # Excludes unverified pass-through, transit, and SKIP_PREFIX.
 sum(rate(xrootd_openverify_location_source_total{source="rucio",disposition=~"verified|cache"}[5m]))
 /
-clamp_min(sum(rate(xrootd_openverify_location_source_total{source=~"rucio|cmsd",disposition=~"verified|cache"}[5m])), 1e-9)
+clamp_min(sum(rate(xrootd_openverify_location_source_total{source=~"rucio|locator|cmsd",disposition=~"verified|cache"}[5m])), 1e-9)
 
 # Soft-fail (no usable list_replicas — includes empty replica list)
 sum(rate(xrootd_openverify_rucio_lookups_total{result=~"empty|auth_error|timeout|error"}[5m]))
@@ -248,20 +248,21 @@ histogram_quantile(0.95, sum by (le) (rate(xrootd_openverify_locate_rtt_seconds_
 histogram_quantile(0.99, sum by (le) (rate(xrootd_openverify_locate_rtt_seconds_bucket{source="rucio"}[5m])))
 ```
 
-### Shadow locator
+### Locator
 
-Only with `XRD_OPENVERIFY_LOCATE=shadow` (see the README), after the first list of sites from Rucio. All names
-start with `xrootd_openverify_locator`.
+Only with `XRD_OPENVERIFY_LOCATE=shadow` or `live` (see the README), after the first list of sites from Rucio.
+All names start with `xrootd_openverify_locator`.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `_lookups_total` | `protocol`, `cmsd`, `locator` | Lookups by the answer of cmsd (`found`, `unverified`, `stall`, `missing`, `not_asked`, `other`) and of the locator (`found`, `absent`, `unknown`). `not_asked` is an HTTP client. `missing` is any cmsd error. |
+| `_lookups_total` | `protocol`, `cmsd`, `locator` | Lookups by the answer of cmsd (`found`, `unverified`, `stall`, `missing`, `not_asked`, `other`) and of the locator (`found`, `absent`, `unknown`, or `directory` if the path is a directory). `not_asked` is an HTTP client, or a file that the live locator found. `missing` is any cmsd error. |
+| `_missed_total` | `protocol`, `reason`, `namespace`, `locator` | Files that cmsd found and the locator did not. `reason` is why Rucio did not answer, as in `cmsd_fallback_total`. These files still need cmsd. |
 | `_via_total` | `protocol`, `via`, `locator` | The step that settled the lookup: `file_cache`, `directory`, `hint`, `broadcast` or `redirector`. |
 | `_stats_total` | `protocol` | Stats sent to sites. |
 | `_broadcasts_total` | `protocol`, `target` | Stats sent to all sites, for a `file` or for its `directory`. |
 | `_site_total` | `result` | Files that both found, with the server compared as in `rucio_cmsd_compare_total`. |
 | `_seconds` | `source` | Time of a lookup that sent stats. |
-| `_dropped_total` | | Lookups dropped because the queue was full. |
+| `_dropped_total` | | Lookups dropped because the queue was full or, in live mode, because no worker was free for 10 seconds. |
 | `_sites` | `protocol` | Sites that can be asked. Sites without recent answers are left out. |
 
 ```promql
@@ -272,7 +273,20 @@ sum(rate(xrootd_openverify_locator_lookups_total{cmsd="found",locator="found"}[1
 # Stats per lookup. A broadcast for every open would be about 75.
 sum(rate(xrootd_openverify_locator_stats_total[1h]))
   / sum(rate(xrootd_openverify_locator_lookups_total[1h]))
+
+# Files that still need cmsd
+sum by (namespace, reason) (rate(xrootd_openverify_locator_missed_total[1h]))
 ```
+
+In live mode the locator is also a source and a route of its own:
+
+| Metric | Value | Meaning |
+| --- | --- | --- |
+| `open_outcome_total` | `locator_verified`, `locator_cache`, `locator_unverified` | The client was sent to a site that the locator found. |
+| `open_outcome_total` | `locator_wait` | The client was told to come back while the search runs. It opens the file again, so leave this out of open rates, like `stall`. It is not a request to cmsd. |
+| `checked_total`, `unverified_total` | `route="locator"` | Include it when you compute the share of cmsd. |
+| `location_source_total`, `accepted_total`, `verify_probes_total` | `source="locator"` | As for `rucio`. |
+| `requests_total` | `result="locator"`, `result="locator_wait"` | `stat` answered by the locator, or told to come back. |
 
 ### Accept attempt (retry depth)
 
@@ -416,7 +430,7 @@ disabled lookups, writes, and `SKIP_PREFIX` passthroughs are outside this cohort
 
 | Counter | Labels | Counts |
 |---|---|---|
-| `checked_total` | `route`, `protocol`, `namespace` | Verified and positive-cache accepts. `rucio` is a direct candidate, `cmsd` follows a lookup, and `ignored` follows deliberate `RUCIO_IGNORE_PREFIX` bypass. |
+| `checked_total` | `route`, `protocol`, `namespace` | Verified and positive-cache accepts. `rucio` is a direct candidate, `locator` is a site found by the live locator, `cmsd` follows a lookup, and `ignored` follows deliberate `RUCIO_IGNORE_PREFIX` bypass. |
 | `unverified_total` | `route`, `protocol`, `namespace` | Redirects sent without a successful check: queue rejections, `cmsd_limit`, cleartext bearer refusals, unparsed URLs, and the last cmsd redirect after all retries failed (0.5.20+). Same routes as `checked_total`. The two never count the same open. |
 | `cmsd_fallback_total` | `reason`, `protocol`, `outcome` | One terminal result per open that entered fallback, regardless of internal retries. |
 | `cmsd_recovered_total` | `reason`, `protocol`, `disposition` | The verified and cached subset of fallback. Never add this to the fallback total. |
@@ -471,8 +485,8 @@ client failure rate.
     sum by (namespace, protocol) (rate(xrootd_openverify_checked_total{route="cmsd"}[1h]))
   + sum by (namespace, protocol) (rate(xrootd_openverify_unverified_total{route="cmsd"}[1h])))
 / ((
-    sum by (namespace, protocol) (rate(xrootd_openverify_checked_total{route=~"rucio|cmsd"}[1h]))
-  + sum by (namespace, protocol) (rate(xrootd_openverify_unverified_total{route=~"rucio|cmsd"}[1h]))) > 0)
+    sum by (namespace, protocol) (rate(xrootd_openverify_checked_total{route=~"rucio|locator|cmsd"}[1h]))
+  + sum by (namespace, protocol) (rate(xrootd_openverify_unverified_total{route=~"rucio|locator|cmsd"}[1h]))) > 0)
 ```
 
 CMSD recoveries by cause, including bypasses. Use `reason="empty"` to

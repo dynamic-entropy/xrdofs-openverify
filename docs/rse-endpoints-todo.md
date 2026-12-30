@@ -1,6 +1,6 @@
 # TODO: RSE endpoints to fix in Rucio
 
-The planned locator builds PFNs from the RSE protocols in Rucio and sends a
+The locator builds PFNs from the RSE protocols in Rucio and sends a
 stat to each site in the client's own protocol. A site without a usable endpoint for a
 protocol cannot be found that way. The DM team needs to ask the site admins to
 register or repair the endpoints below.
@@ -19,9 +19,12 @@ Root clients cannot be sent to these sites directly.
 | [ ] | T2_FR_GRIF_IRFU | `eos.grif.fr:11000` |  |
 | [ ] | T2_FR_GRIF_LLR | `eos.grif.fr:11000` |  |
 | [ ] | T2_IT_Bari | `webdav.recas.ba.infn.it:8443` | `xr-3-10-18-a.recas.ba.infn.it:8080` (also 19-a) |
-| [ ] | T2_IT_Pisa | `stwebdav.pi.infn.it:8443` |  |
+| [ ] | T2_IT_Pisa | `stwebdav.pi.infn.it:8443` | `stormgf1.pi.infn.it:1094` (also stormgf2, stormgf3) |
 | [ ] | T2_IT_Rome | `cmsrm-webdav.roma1.infn.it:2880` | `cmsrm-xrootd01.roma1.infn.it:7070` (also 02, 03) |
 | [ ] | T3_TW_NTU_HEP | `ntugrid9.phys.ntu.edu.tw:443` |  |
+
+Pisa was in downtime on 2026-12-29. A file could be read from stormgf1 and stormgf3, stormgf2 timed out, and the
+HTTPS endpoint did not answer. Test again after the downtime.
 
 ## Root endpoint is a federation redirector
 
@@ -29,7 +32,7 @@ Root clients cannot be sent to these sites directly.
 |---|---|---|
 | [ ] | T1_IT_CNAF_Disk | `xrootd-cms.infn.it:1194` |
 
-We use it as registered. It is the cmsd redirector for a whole region: it found 155 of
+Shadow mode uses it as registered. Live mode does not ask it, so root clients only get files at CNAF through Rucio or cmsd. It is the cmsd redirector for a whole region: it found 155 of
 160 test files, including files in the US. While it is registered, root
 lookups still depend on cmsd. A CNAF server of its own would remove that.
 

@@ -73,13 +73,13 @@ Rucio scheme selection follows the client wire protocol: `http`/`https` → Ruci
 
 OpenVerify sanitizes the **inbound** open path once to a CMS LFN (substring from the first `/store/`), stripping site prefixes such as `/eos/cms/` or `/dcache/uscmsdisk/`. That way a client that retries the federation with a PFN after load-balancer fallback ([xrootd#2394](https://github.com/xrootd/xrootd/issues/2394)) still hits Rucio/`cmsd` with `/store/...` instead of `http=400`. Rucio `list_replicas` and the wrapped cmsd `open` use that LFN. **Outbound** verify and client redirects keep the catalog PFN path (site prefix) that Rucio returned — or whatever path cmsd redirects with. Both dialects redirect with a full URL (`SFS_REDIRECT` with port `-1`). Because Rucio reports WebDAV replicas under its `davs` protocol id, and `dav`/`davs` are client-side input aliases that no HTTP client will follow in a `Location:` header, HTTP redirect URLs are translated to their wire scheme first (`davs://` → `https://`, `dav://` → `http://`).
 
-**HTTP clients only get Rucio copies.** HTTP redirects do not work through AAA, because the regional redirectors do not serve HTTPS. From 0.5.21 the plugin does not ask cmsd for HTTP clients, except in observe mode or without `XRD_OPENVERIFY_RUCIO`. `GET`, `HEAD`, `PROPFIND` and checksum requests go to a checked Rucio copy. Otherwise the client gets an error at once:
+**HTTP clients never go to cmsd.** HTTP redirects do not work through AAA, because the regional redirectors do not serve HTTPS. From 0.5.21 the plugin does not ask cmsd for HTTP clients, except in observe mode or without `XRD_OPENVERIFY_RUCIO`. `GET`, `HEAD`, `PROPFIND` and checksum requests go to a checked Rucio copy, or to one found by the [live locator](#locating-files-without-cmsd) if that is on. Otherwise the client gets an error:
 
 | Case | Status |
 |------|--------|
 | Rucio has no copy for HTTP, or the path is in `RUCIO_IGNORE_PREFIX` or `SKIP_PREFIX` | 502 for paths with a static `xrootd.redirect` (normally `/store`), else 404 |
 | Rucio has copies, but none passed the check | 502 |
-| The Rucio lookup failed | 504 |
+| The Rucio lookup failed, or the live locator took too long or was too busy | 504 |
 | `PUT`, `MKCOL` and other changes | 403 |
 
 XRootD answers a 404 under `/store` with its static redirect to the AAA transit redirector, so the plugin cannot use 404 there. XRootD looks up a file before it deletes it, so `DELETE` is redirected to one of the copies, and that site decides. Full-URL redirects over HTTP need XRootD 6.2.0 or later.
@@ -263,23 +263,26 @@ A session may belong to a proxy, and reconnects may change the session.
 Only client or storage logs can establish a particular read failure.
 The trace captures routing decisions and leaves retry policy unchanged.
 
-## Locating files without cmsd (shadow mode)
+## Locating files without cmsd
 
-Most files in `/store/user`, `/store/group` and `/store/unmerged` are not in Rucio, so only cmsd can
-locate them today. The locator does the same without cmsd. It is not used for clients yet: in shadow
-mode it runs in the background after each such open, and its result is compared with that of cmsd.
+Most files in `/store/user`, `/store/group` and `/store/unmerged` are not in Rucio. The locator finds them
+without cmsd, by asking the sites. It has two modes:
+
+- `shadow`: it runs in the background after each open that Rucio could not answer, and its result is compared
+  with that of cmsd. Clients do not notice it.
+- `live`: it answers clients. The order is Rucio, then the locator, then cmsd.
 
 ```bash
-XRD_OPENVERIFY_LOCATE=shadow
+XRD_OPENVERIFY_LOCATE=shadow   # or live
 ```
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `XRD_OPENVERIFY_LOCATE` | off | `shadow` enables the background lookups. Needs `XRD_OPENVERIFY_RUCIO=1`. |
-| `XRD_OPENVERIFY_LOCATE_PREFIX` | `/store/user,/store/group,/store/unmerged` | Paths to look for. |
-| `XRD_OPENVERIFY_LOCATE_WORKERS` | `8` | Lookups at once. If 1000 more are waiting, new ones are dropped. |
+| `XRD_OPENVERIFY_LOCATE` | off | `shadow` or `live`. Needs `XRD_OPENVERIFY_RUCIO=1`. |
+| `XRD_OPENVERIFY_LOCATE_PREFIX` | `/store/user,/store/group,/store/unmerged`; `/store` in live mode | Paths to look for. |
+| `XRD_OPENVERIFY_LOCATE_WORKERS` | `8`; `64` in live mode | Lookups at once. If 1000 more are waiting, new ones are dropped. |
 | `XRD_OPENVERIFY_LOCATE_TIMEOUT` | `10` | Seconds to wait for the answer of a site. |
-| `XRD_OPENVERIFY_LOCATE_REDIRECTORS` | `xrootd-cms.infn.it` | Root endpoints in Rucio that are redirectors. They are asked last. |
+| `XRD_OPENVERIFY_LOCATE_REDIRECTORS` | `xrootd-cms.infn.it` | Root endpoints in Rucio that are redirectors. They are asked last, and not at all in live mode. |
 
 How it works:
 
@@ -297,12 +300,25 @@ How it works:
   A site that gives no clear answer 5 times in a row is left out for 10 minutes. If that is
   more than half of the sites, all are asked again, because the problem is then probably on this host.
 
+In live mode:
+
+- Files are looked for when Rucio has no copy, when none of its copies could be read, when the Rucio lookup
+  failed, and for paths in `RUCIO_IGNORE_PREFIX`. Paths in `SKIP_PREFIX` still go to cmsd.
+- A file that was found is checked like a Rucio copy before the client is sent there. At most 3 sites are tried.
+  Sites in the client's `tried=` and sites that just failed the check are not asked.
+- An open waits up to 2 seconds. If the search still runs, the client is told to come back after 2 seconds and
+  joins the same search. A search for a missing file takes 10 seconds or more, because every site must answer.
+- Root clients go to cmsd if the file was not found, or after 10 seconds. If the queue is full, they go at once.
+- HTTP clients never go to cmsd. They get an error if the file was not found, or after 45 seconds.
+- `stat` from root clients is answered in the same order. `locate`, `exists`, `dirlist`, checksums of root clients
+  and all writes are not changed, and on a redirector most of them still need cmsd.
+
 With `XRD_OPENVERIFY_AUDIT=1`, disagreements go to `<XRD_OPENVERIFY_AUDIT_PATH>.locate.jsonl`: files that only
 cmsd or only the locator found, and files found at different sites. `skipped_sites` lists the sites that were left
-out and could have a file that only cmsd found (`null` for a cached result). Like the audit log, it contains personal
+out and could have a file that only cmsd found (`null` for a cached result). `rucio` is the result of the Rucio lookup. Like the audit log, it contains personal
 LFNs, is only readable by the service account, and needs its own rotation.
 
-The metrics are in [docs/prometheus.md](docs/prometheus.md#shadow-locator). Sites without a usable endpoint are in
+The metrics are in [docs/prometheus.md](docs/prometheus.md#locator). Sites without a usable endpoint are in
 [docs/rse-endpoints-todo.md](docs/rse-endpoints-todo.md).
 
 ## Metrics (Prometheus)

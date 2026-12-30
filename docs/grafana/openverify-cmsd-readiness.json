@@ -85,7 +85,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "100 * (sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[$__range])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[$__range]))) / ((sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[$__range])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[$__range]))) > 0)",
+          "expr": "100 * (sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[$__range])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[$__range]))) / ((sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[$__range])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[$__range]))) > 0)",
           "legendFormat": "",
           "editorMode": "code",
           "instant": true,
@@ -307,7 +307,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "100 * (sum by (namespace)(rate(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[$__rate_interval])) + sum by (namespace)(rate(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[$__rate_interval]))) / ((sum by (namespace)(rate(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[$__rate_interval])) + sum by (namespace)(rate(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[$__rate_interval]))) > 0)",
+          "expr": "100 * (sum by (namespace)(rate(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[$__rate_interval])) + sum by (namespace)(rate(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[$__rate_interval]))) / ((sum by (namespace)(rate(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[$__rate_interval])) + sum by (namespace)(rate(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[$__rate_interval]))) > 0)",
           "legendFormat": "{{namespace}}",
           "editorMode": "code",
           "instant": false,
@@ -452,7 +452,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "100 * (sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[24h])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[24h]))) / ((sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[24h])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[24h]))) > 0)",
+          "expr": "100 * (sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[24h])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[24h]))) / ((sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[24h])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[24h]))) > 0)",
           "legendFormat": "",
           "editorMode": "code",
           "instant": true,
@@ -508,7 +508,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "100 * (sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[7d])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[7d]))) / ((sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[7d])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[7d]))) > 0)",
+          "expr": "100 * (sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[7d])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[7d]))) / ((sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[7d])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[7d]))) > 0)",
           "legendFormat": "",
           "editorMode": "code",
           "instant": true,
@@ -564,7 +564,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "100 * (sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[30d])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[30d]))) / ((sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[30d])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[30d]))) > 0)",
+          "expr": "100 * (sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[30d])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[30d]))) / ((sum(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[30d])) + sum(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[30d]))) > 0)",
           "legendFormat": "",
           "editorMode": "code",
           "instant": true,
@@ -620,7 +620,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "100 * (sum by (protocol)(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[24h])) + sum by (protocol)(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[24h]))) / ((sum by (protocol)(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[24h])) + sum by (protocol)(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd\"}[24h]))) > 0)",
+          "expr": "100 * (sum by (protocol)(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[24h])) + sum by (protocol)(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"cmsd\"}[24h]))) / ((sum by (protocol)(increase(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[24h])) + sum by (protocol)(increase(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd\"}[24h]))) > 0)",
           "legendFormat": "{{protocol}}",
           "editorMode": "code",
           "instant": false,
@@ -675,7 +675,7 @@
         "x": 12,
         "y": 19
       },
-      "description": "Checked or not. ignored = CMSD redirects for RUCIO_IGNORE_PREFIX paths.",
+      "description": "Checked or not. locator = found by the live locator. ignored = CMSD redirects for RUCIO_IGNORE_PREFIX paths.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -687,7 +687,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "(sum by (route)(rate(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd|ignored\"}[$__rate_interval])) + sum by (route)(rate(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|cmsd|ignored\"}[$__rate_interval])))",
+          "expr": "(sum by (route)(rate(xrootd_openverify_checked_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd|ignored\"}[$__rate_interval])) + sum by (route)(rate(xrootd_openverify_unverified_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",route=~\"rucio|locator|cmsd|ignored\"}[$__rate_interval])))",
           "legendFormat": "{{route}}",
           "editorMode": "code",
           "instant": false,
@@ -1289,7 +1289,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (request)(rate(xrootd_openverify_requests_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result!~\"stall|rucio|http_refused\"}[$__rate_interval]))",
+          "expr": "sum by (request)(rate(xrootd_openverify_requests_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result!~\"stall|rucio|locator|locator_wait|http_refused\"}[$__rate_interval]))",
           "legendFormat": "{{request}}",
           "editorMode": "code",
           "instant": false,
@@ -1419,7 +1419,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (namespace)(rate(xrootd_openverify_requests_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result!~\"stall|rucio|http_refused\"}[$__rate_interval]))",
+          "expr": "sum by (namespace)(rate(xrootd_openverify_requests_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result!~\"stall|rucio|locator|locator_wait|http_refused\"}[$__rate_interval]))",
           "legendFormat": "{{namespace}}",
           "editorMode": "code",
           "instant": false,
@@ -1922,7 +1922,7 @@
     {
       "type": "row",
       "id": 907,
-      "title": "07   Shadow locator  ·  Finding files without CMSD",
+      "title": "07   Locator  ·  Finding files without CMSD",
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -1941,7 +1941,7 @@
         "x": 0,
         "y": 87
       },
-      "description": "Files that the background locator also found, as a share of the files that CMSD found and OpenVerify checked. This is the main figure for retiring CMSD. A file deleted in between lowers it.",
+      "description": "Files that the background locator also found, as a share of the files that CMSD found and OpenVerify checked. This is the main figure for retiring CMSD. A file deleted in between lowers it. Only meaningful in shadow mode: in live mode CMSD is not asked for files that the locator found.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2163,7 +2163,7 @@
         "x": 20,
         "y": 87
       },
-      "description": "Lookups skipped because the queue was full. They are missing from the other panels. If this grows, raise XRD_OPENVERIFY_LOCATE_WORKERS. All protocols.",
+      "description": "Lookups skipped because the queue was full or too slow. They are missing from the other panels. If this grows, raise XRD_OPENVERIFY_LOCATE_WORKERS. All protocols.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2230,7 +2230,7 @@
         "x": 0,
         "y": 91
       },
-      "description": "absent: every site that was asked said no. unknown: not found, and at least one site gave no clear answer.",
+      "description": "absent: every site that was asked said no. unknown: not found, and at least one site gave no clear answer. In live mode only files that the locator did not find reach CMSD, so found stays near zero.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2633,6 +2633,148 @@
         },
         "overrides": []
       }
+    },
+    {
+      "type": "timeseries",
+      "title": "Files that still need CMSD",
+      "id": 61,
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 118
+      },
+      "description": "Files that CMSD found and the locator did not, by namespace and the result of the Rucio lookup. This must reach zero before CMSD can go.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum by (namespace, reason)(rate(xrootd_openverify_locator_missed_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{namespace}} {{reason}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "sortBy": "Mean",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Live mode: opens answered by the locator",
+      "id": 62,
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 118
+      },
+      "description": "wait = the client was told to come back while the search runs. One open can wait several times. No data or zero in shadow mode. All protocols.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum(rate(xrootd_openverify_open_outcome_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"locator_verified|locator_cache|locator_unverified\"}[$__rate_interval]))",
+          "legendFormat": "sent to a site",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B",
+          "expr": "sum(rate(xrootd_openverify_open_outcome_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=\"locator_wait\"}[$__rate_interval]))",
+          "legendFormat": "wait",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "sortBy": "Mean",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      }
     }
   ],
   "refresh": "5m",
@@ -2744,7 +2886,7 @@
   "timezone": "",
   "title": "OpenVerify · CMSD retirement readiness",
   "uid": "openverify-cmsd-readiness",
-  "version": 6,
+  "version": 7,
   "weekStart": "",
   "description": "How much the redirector still needs cmsd. Requires OpenVerify 0.5.20 for shares and namespaces. Counts include repeated opens of the same client. File names stay in the private audit and trace files."
 }

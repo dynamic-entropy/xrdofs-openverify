@@ -90,7 +90,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum (rate(xrootd_openverify_open_outcome_total{outcome!=\"stall\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "sum (rate(xrootd_openverify_open_outcome_total{outcome!~\"stall|locator_wait\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
           "instant": true
@@ -125,7 +125,7 @@
       "type": "stat",
       "id": 207,
       "title": "Rucio share",
-      "description": "Redirects to a Rucio copy as a share of all redirects to a Rucio or cmsd destination, checked or not. Transit, SKIP_PREFIX and errors are left out.",
+      "description": "Redirects to a Rucio copy as a share of all redirects to a destination from Rucio, the live locator or cmsd, checked or not. Transit, SKIP_PREFIX and errors are left out.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -142,7 +142,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum (rate(xrootd_openverify_location_source_total{source=\"rucio\",xrootd_instance=~\"$instance\"}[$rate_interval])) / ((sum (rate(xrootd_openverify_location_source_total{source=~\"rucio|cmsd\",xrootd_instance=~\"$instance\"}[$rate_interval])) + sum (rate(xrootd_openverify_retry_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval]))) > 0)",
+          "expr": "sum (rate(xrootd_openverify_location_source_total{source=\"rucio\",xrootd_instance=~\"$instance\"}[$rate_interval])) / ((sum (rate(xrootd_openverify_location_source_total{source=~\"rucio|locator|cmsd\",xrootd_instance=~\"$instance\"}[$rate_interval])) + sum (rate(xrootd_openverify_retry_exhausted_total{xrootd_instance=~\"$instance\"}[$rate_interval]))) > 0)",
           "refId": "A",
           "editorMode": "code",
           "instant": true
@@ -385,7 +385,7 @@
       "type": "timeseries",
       "id": 210,
       "title": "Outcome of each open",
-      "description": "Every read open ends in exactly one of these, without stalls (see the stat above). unverified = sent without a check. retry_exhausted = three cmsd destinations failed and the client got the last one. http_refused = an HTTP client asked for a file without a usable Rucio copy. cmsd_error = cmsd returned an error. skip = SKIP_PREFIX.",
+      "description": "Every read open ends in exactly one of these, without stalls (see the stat above) and without the waits of the live locator. unverified = sent without a check. retry_exhausted = three cmsd destinations failed and the client got the last one. http_refused = an HTTP client asked for a file without a usable Rucio copy. cmsd_error = cmsd returned an error. skip = SKIP_PREFIX.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -402,7 +402,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (outcome) (rate(xrootd_openverify_open_outcome_total{outcome!=\"stall\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
+          "expr": "sum by (outcome) (rate(xrootd_openverify_open_outcome_total{outcome!~\"stall|locator_wait\",xrootd_instance=~\"$instance\"}[$rate_interval]))",
           "refId": "A",
           "editorMode": "code",
           "legendFormat": "{{outcome}}",
@@ -582,7 +582,7 @@
       "type": "timeseries",
       "id": 214,
       "title": "Redirects by protocol and route",
-      "description": "Checked and unchecked redirects (0.5.20+). davs = HTTP clients, which only get Rucio copies from 0.5.21. davs refused = no usable Rucio copy, so the client got an error. ignored = cmsd redirects for RUCIO_IGNORE_PREFIX paths.",
+      "description": "Checked and unchecked redirects (0.5.20+). davs = HTTP clients, which never go to cmsd from 0.5.21. davs refused = no usable copy, so the client got an error. locator = found by the live locator. ignored = cmsd redirects for RUCIO_IGNORE_PREFIX paths.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2142,7 +2142,7 @@
   "timezone": "",
   "title": "CMS XRootD OpenVerify",
   "uid": "openverify-cms-ops",
-  "version": 18,
+  "version": 19,
   "weekStart": "",
   "description": "Where the redirector sent each open, whether that was checked, and which sites fail. Queue, cache and timing panels are on the OpenVerify developer dashboard. Requests other than read opens are on the CMSD readiness dashboard."
 }
