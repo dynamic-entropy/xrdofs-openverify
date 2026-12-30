@@ -38,7 +38,7 @@ class FakeProber : public OpenVerifyStatProber {
    public:
     void Stat(const std::string& pfn, bool davs, Done done) override {
         const auto start = pfn.find("://") + 3;
-        const std::string site = pfn.substr(start, pfn.find(':', start) - start);
+        const std::string site = pfn.substr(start, pfn.find_first_of(":/", start) - start);
         const std::string path = pfn.substr(pfn.find("/store"));
         ++stats;
         davs_stats += davs;
@@ -374,6 +374,21 @@ void Test_ARuleCanGiveAnotherHost() {
     Expect(f.locator.SitesWith("/store/user/v/d/1", true, is_home).empty(), "also when it is another one");
 }
 
+// As at Fermilab for /store/temp/user.
+void Test_ARuleCanLackThePort() {
+    Fixture f;
+    auto site = Site("E");
+    site.root->tfc_proto = site.davs->tfc_proto = "p";
+    site.root->tfc = {{"p", "", "root://other//store/$1", std::regex("/store/(.*)")}};
+    site.davs->tfc = {{"p", "", "davs://other/store/$1", std::regex("/store/(.*)")}};
+    f.locator.SetSites({site});
+    f.prober.content["other"] = {"/store/temp/user/u/1"};
+    f.Count("/store/temp/user/u/1");
+    Expect(f.last.host == "other" && f.last.port == 1094, "the default port of XRootD");
+    f.Count("/store/temp/user/u/1", true);
+    Expect(f.last.host == "other" && f.last.port == 443, "and of HTTPS");
+}
+
 void Test_ARuleCanLackTheDirectory() {
     Fixture f;
     auto site = Site("E");
@@ -641,6 +656,7 @@ int main() {
     Test_ExcludedSites();
     Test_ADirectoryIsNotAFile();
     Test_ARuleCanGiveAnotherHost();
+    Test_ARuleCanLackThePort();
     Test_ARuleCanLackTheDirectory();
     Test_SettledBeforeTheDirectorySearch();
     Test_NoWaitForAnotherSearch();

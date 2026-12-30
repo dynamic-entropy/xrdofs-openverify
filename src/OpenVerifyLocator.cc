@@ -33,12 +33,14 @@ std::string Head(const std::string& path, int n) {
     return path.substr(0, pos);
 }
 
-// A rule can give a full URL with another host. At CERNBox it depends on the user name.
+// A rule can give a full URL with another host. At CERNBox it depends on the user name. The port can be missing, as
+// for /store/temp/user at Fermilab.
 std::pair<std::string, int> Endpoint(const OpenVerifySiteProtocol& protocol, const std::string& lfn) {
     if (std::any_of(protocol.tfc.begin(), protocol.tfc.end(),
                     [](const auto& rule) { return rule.out.find("://") != std::string::npos; })) {
         const auto parts = OpenVerifyUrl::DescribeRedirect(protocol.Pfn(lfn), -1);
-        if (!parts.host.empty() && parts.port > 0) return {parts.host, parts.port};
+        const int default_port = protocol.scheme == "root" ? 1094 : 443;
+        if (!parts.host.empty()) return {parts.host, parts.port > 0 ? parts.port : default_port};
     }
     return {protocol.host, protocol.port};
 }
@@ -356,6 +358,8 @@ std::optional<OpenVerifyLocation> OpenVerifyLocator::Cached(const OpenVerifyLoca
     return CachedLocked(request, Clock::now());
 }
 
+// Results for clients that exclude some sites stay. They can name the bad copy again, but its failed check is in
+// the cache then, so at most it is checked once more.
 void OpenVerifyLocator::Forget(const std::string& lfn, bool davs) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_files.Erase(Keyed(davs, lfn));
