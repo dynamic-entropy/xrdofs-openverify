@@ -1953,7 +1953,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "100 * sum(increase(xrootd_openverify_shadow_locate_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",cmsd=\"found\",locator=\"found\"}[$__range])) / (sum(increase(xrootd_openverify_shadow_locate_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",cmsd=\"found\"}[$__range])) > 0)",
+          "expr": "100 * sum(increase(xrootd_openverify_locator_lookups_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",cmsd=\"found\",locator=\"found\"}[$__range])) / (sum(increase(xrootd_openverify_locator_lookups_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",cmsd=\"found\"}[$__range])) > 0)",
           "legendFormat": "",
           "editorMode": "code",
           "instant": true,
@@ -2009,7 +2009,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum(increase(xrootd_openverify_shadow_locate_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",cmsd=\"missing\",locator=\"found\"}[$__range]))",
+          "expr": "sum(increase(xrootd_openverify_locator_lookups_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",cmsd=\"missing\",locator=\"found\"}[$__range]))",
           "legendFormat": "",
           "editorMode": "code",
           "instant": true,
@@ -2064,7 +2064,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum(increase(xrootd_openverify_shadow_locate_stats_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__range])) / (sum(increase(xrootd_openverify_shadow_locate_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__range])) > 0)",
+          "expr": "sum(increase(xrootd_openverify_locator_stats_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__range])) / (sum(increase(xrootd_openverify_locator_lookups_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__range])) > 0)",
           "legendFormat": "",
           "editorMode": "code",
           "instant": true,
@@ -2119,7 +2119,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "100 * sum(increase(xrootd_openverify_shadow_locate_site_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result=~\"overlap|same_domain\"}[$__range])) / (sum(increase(xrootd_openverify_shadow_locate_site_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result!=\"unknown\"}[$__range])) > 0)",
+          "expr": "100 * sum(increase(xrootd_openverify_locator_site_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result=~\"overlap|same_domain\"}[$__range])) / (sum(increase(xrootd_openverify_locator_site_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result!=\"unknown\"}[$__range])) > 0)",
           "legendFormat": "",
           "editorMode": "code",
           "instant": true,
@@ -2175,7 +2175,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum(increase(xrootd_openverify_shadow_locate_dropped_total{instance=~\"$target\",xrootd_instance=~\"$daemon\"}[$__range]))",
+          "expr": "sum(increase(xrootd_openverify_locator_dropped_total{instance=~\"$target\",xrootd_instance=~\"$daemon\"}[$__range]))",
           "legendFormat": "",
           "editorMode": "code",
           "instant": true,
@@ -2242,7 +2242,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (locator)(rate(xrootd_openverify_shadow_locate_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",cmsd=\"found\"}[$__rate_interval]))",
+          "expr": "sum by (locator)(rate(xrootd_openverify_locator_lookups_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",cmsd=\"found\"}[$__rate_interval]))",
           "legendFormat": "{{locator}}",
           "editorMode": "code",
           "instant": false,
@@ -2307,7 +2307,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (cmsd)(rate(xrootd_openverify_shadow_locate_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",locator=\"found\"}[$__rate_interval]))",
+          "expr": "sum by (cmsd)(rate(xrootd_openverify_locator_lookups_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",locator=\"found\"}[$__rate_interval]))",
           "legendFormat": "{{cmsd}}",
           "editorMode": "code",
           "instant": false,
@@ -2372,7 +2372,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (via)(rate(xrootd_openverify_shadow_locate_via_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "expr": "sum by (via)(rate(xrootd_openverify_locator_via_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
           "legendFormat": "{{via}}",
           "editorMode": "code",
           "instant": false,
@@ -2437,7 +2437,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (protocol)(rate(xrootd_openverify_shadow_locate_stats_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "expr": "sum by (protocol)(rate(xrootd_openverify_locator_stats_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
           "legendFormat": "stats {{protocol}}",
           "editorMode": "code",
           "instant": false,
@@ -2449,7 +2449,7 @@
             "uid": "${datasource}"
           },
           "refId": "B",
-          "expr": "sum by (target)(rate(xrootd_openverify_shadow_locate_broadcasts_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "expr": "sum by (target)(rate(xrootd_openverify_locator_broadcasts_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
           "legendFormat": "broadcasts for a {{target}}",
           "editorMode": "code",
           "instant": false,
@@ -2514,7 +2514,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le)(rate(xrootd_openverify_shadow_locate_seconds_bucket{instance=~\"$target\",xrootd_instance=~\"$daemon\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le)(rate(xrootd_openverify_locator_seconds_bucket{instance=~\"$target\",xrootd_instance=~\"$daemon\"}[$__rate_interval])))",
           "legendFormat": "median",
           "editorMode": "code",
           "instant": false,
@@ -2526,7 +2526,7 @@
             "uid": "${datasource}"
           },
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le)(rate(xrootd_openverify_shadow_locate_seconds_bucket{instance=~\"$target\",xrootd_instance=~\"$daemon\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(xrootd_openverify_locator_seconds_bucket{instance=~\"$target\",xrootd_instance=~\"$daemon\"}[$__rate_interval])))",
           "legendFormat": "95%",
           "editorMode": "code",
           "instant": false,
@@ -2591,7 +2591,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "min by (protocol)(xrootd_openverify_shadow_locate_sites{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"})",
+          "expr": "min by (protocol)(xrootd_openverify_locator_sites{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"})",
           "legendFormat": "{{protocol}}",
           "editorMode": "code",
           "instant": false,

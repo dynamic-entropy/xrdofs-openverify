@@ -10,7 +10,7 @@
 #include <set>
 #include <thread>
 
-#include "OpenVerifyLocateShadow.hh"
+#include "OpenVerifyLocateService.hh"
 #include "OpenVerifyLocator.hh"
 #include "OpenVerifyRucio.hh"
 #include "OpenVerifySiteMap.hh"
@@ -380,10 +380,10 @@ void Test_Shadow(const std::string& dir) {
     auto prober = std::make_unique<FakeProber>();
     auto* fake = prober.get();
     fake->content["A.one.example"] = {"/store/user/u/d/1", "/store/user/u/d/2", "/store/user/u/d/3"};
-    OpenVerifyLocateShadow::Config config;
+    OpenVerifyLocateService::Config config;
     config.prefixes = {"/store/user"};
     config.workers = 1;
-    OpenVerifyLocateShadow shadow(log, metrics, nullptr, std::move(prober), config);
+    OpenVerifyLocateService shadow(log, metrics, nullptr, std::move(prober), config);
     shadow.SetSites({Site("A.one.example"), Site("B.two.example")});
 
     using Rucio = OpenVerifyRucioLookupResult;
@@ -402,12 +402,12 @@ void Test_Shadow(const std::string& dir) {
     metrics.FlushNow();
     const auto prom = ReadFile(dir + "/metrics.prom");
     const auto has = [&](const std::string& line) {
-        Expect(prom.find("\nxrootd_openverify_shadow_locate_" + line + "\n") != std::string::npos, "metric " + line);
+        Expect(prom.find("\nxrootd_openverify_locator_" + line + "\n") != std::string::npos, "metric " + line);
     };
-    has("total{protocol=\"root\",cmsd=\"found\",locator=\"found\"} 2");
-    has("total{protocol=\"root\",cmsd=\"found\",locator=\"absent\"} 1");
-    has("total{protocol=\"root\",cmsd=\"missing\",locator=\"found\"} 1");
-    has("total{protocol=\"davs\",cmsd=\"not_asked\",locator=\"found\"} 1");
+    has("lookups_total{protocol=\"root\",cmsd=\"found\",locator=\"found\"} 2");
+    has("lookups_total{protocol=\"root\",cmsd=\"found\",locator=\"absent\"} 1");
+    has("lookups_total{protocol=\"root\",cmsd=\"missing\",locator=\"found\"} 1");
+    has("lookups_total{protocol=\"davs\",cmsd=\"not_asked\",locator=\"found\"} 1");
     has("site_total{result=\"overlap\"} 1");
     has("site_total{result=\"catalog_disagree\"} 1");
     has("broadcasts_total{protocol=\"root\",target=\"directory\"} 1");
@@ -430,13 +430,13 @@ void Test_ShadowStopsWithAFullQueue() {
     OpenVerifyMetrics metrics;
     auto prober = std::make_unique<FakeProber>();
     prober->delay = std::chrono::milliseconds(20);
-    OpenVerifyLocateShadow::Config config;
+    OpenVerifyLocateService::Config config;
     config.prefixes = {"/store/user"};
     config.workers = 1;
     config.max_queue = 2;
     const auto start = std::chrono::steady_clock::now();
     {
-        OpenVerifyLocateShadow shadow(log, metrics, nullptr, std::move(prober), config);
+        OpenVerifyLocateService shadow(log, metrics, nullptr, std::move(prober), config);
         shadow.SetSites({Site("A")});
         for (int i = 0; i < 1000; ++i) {
             shadow.Submit("/store/user/u/" + std::to_string(i) + "/f", false, OpenVerifyRucioLookupResult::Skipped,
@@ -451,11 +451,11 @@ void Test_ShadowStopsWithPendingStats() {
     XrdSysLogger logger;
     XrdSysError log(&logger, "test");
     OpenVerifyMetrics metrics;
-    OpenVerifyLocateShadow::Config config;
+    OpenVerifyLocateService::Config config;
     config.prefixes = {"/store/user"};
     config.workers = 1;
     config.timeout_seconds = 0;
-    OpenVerifyLocateShadow shadow(log, metrics, nullptr, std::make_unique<LateProber>(), config);
+    OpenVerifyLocateService shadow(log, metrics, nullptr, std::make_unique<LateProber>(), config);
     shadow.SetSites({Site("B"), Site("C")});
     shadow.Submit("/store/user/u/d/1", false, OpenVerifyRucioLookupResult::Skipped, "stall", "", "");
     shadow.Drain();
@@ -468,11 +468,11 @@ void Test_ShadowIsOffByDefault() {
     unsetenv("XRD_OPENVERIFY_LOCATE");
     unsetenv("XRD_OPENVERIFY_RUCIO");
     OpenVerifyRucio rucio(log);
-    Expect(!OpenVerifyLocateShadow::FromEnv(log, metrics, rucio, {}), "off by default");
+    Expect(!OpenVerifyLocateService::FromEnv(log, metrics, rucio, {}), "off by default");
     setenv("XRD_OPENVERIFY_LOCATE", "shadow", 1);
-    Expect(!OpenVerifyLocateShadow::FromEnv(log, metrics, rucio, {}), "off without Rucio");
+    Expect(!OpenVerifyLocateService::FromEnv(log, metrics, rucio, {}), "off without Rucio");
     setenv("XRD_OPENVERIFY_LOCATE", "serve", 1);
-    Expect(!OpenVerifyLocateShadow::FromEnv(log, metrics, rucio, {}), "off for an unknown mode");
+    Expect(!OpenVerifyLocateService::FromEnv(log, metrics, rucio, {}), "off for an unknown mode");
     unsetenv("XRD_OPENVERIFY_LOCATE");
 }
 

@@ -98,10 +98,10 @@ int main(int argc, char** argv) {
     OpenVerifyRucio rucio(log);
     OpenVerifyStaticRedirect redirects;
     int stats = 0;
-    OpenVerifyLocateShadow::Config shadow_config;
+    OpenVerifyLocateService::Config shadow_config;
     shadow_config.prefixes = {"/store/user"};
     shadow_config.workers = 1;
-    OpenVerifyLocateShadow shadow(log, metrics, nullptr, std::make_unique<CountingProber>(stats), shadow_config);
+    OpenVerifyLocateService shadow(log, metrics, nullptr, std::make_unique<CountingProber>(stats), shadow_config);
     OpenVerifySite site;
     site.rse = "T2_XX_Site";
     site.davs.emplace();

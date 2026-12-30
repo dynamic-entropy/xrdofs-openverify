@@ -251,11 +251,11 @@ histogram_quantile(0.99, sum by (le) (rate(xrootd_openverify_locate_rtt_seconds_
 ### Shadow locator
 
 Only with `XRD_OPENVERIFY_LOCATE=shadow` (see the README), after the first list of sites from Rucio. All names
-start with `xrootd_openverify_shadow_locate`.
+start with `xrootd_openverify_locator`.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `_total` | `protocol`, `cmsd`, `locator` | Lookups by the answer of cmsd (`found`, `unverified`, `stall`, `missing`, `not_asked`, `other`) and of the locator (`found`, `absent`, `unknown`). `not_asked` is an HTTP client. `missing` is any cmsd error. |
+| `_lookups_total` | `protocol`, `cmsd`, `locator` | Lookups by the answer of cmsd (`found`, `unverified`, `stall`, `missing`, `not_asked`, `other`) and of the locator (`found`, `absent`, `unknown`). `not_asked` is an HTTP client. `missing` is any cmsd error. |
 | `_via_total` | `protocol`, `via`, `locator` | The step that settled the lookup: `file_cache`, `directory`, `hint`, `broadcast` or `redirector`. |
 | `_stats_total` | `protocol` | Stats sent to sites. |
 | `_broadcasts_total` | `protocol`, `target` | Stats sent to all sites, for a `file` or for its `directory`. |
@@ -266,12 +266,12 @@ start with `xrootd_openverify_shadow_locate`.
 
 ```promql
 # Share of the files found by cmsd that the locator finds too
-sum(rate(xrootd_openverify_shadow_locate_total{cmsd="found",locator="found"}[1h]))
-  / sum(rate(xrootd_openverify_shadow_locate_total{cmsd="found"}[1h]))
+sum(rate(xrootd_openverify_locator_lookups_total{cmsd="found",locator="found"}[1h]))
+  / sum(rate(xrootd_openverify_locator_lookups_total{cmsd="found"}[1h]))
 
 # Stats per lookup. A broadcast for every open would be about 75.
-sum(rate(xrootd_openverify_shadow_locate_stats_total[1h]))
-  / sum(rate(xrootd_openverify_shadow_locate_total[1h]))
+sum(rate(xrootd_openverify_locator_stats_total[1h]))
+  / sum(rate(xrootd_openverify_locator_lookups_total[1h]))
 ```
 
 ### Accept attempt (retry depth)

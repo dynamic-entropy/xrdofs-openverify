@@ -43,7 +43,7 @@ struct OpenVerifyTerminal {
 OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio, bool from_xrootd, bool from_skip,
                                        const char* accept_kind, bool observe, int retry_count, int max_retries);
 
-// What cmsd said about a file that OpenVerifyLocateShadow looks for. NotAsked is an HTTP client.
+// What cmsd said about a file that OpenVerifyLocateService looks for. NotAsked is an HTTP client.
 enum class OpenVerifyCmsdAnswer : int { Found, Unverified, Stall, Missing, NotAsked, Other, Count };
 
 // Requests other than a read open. The plugin forwards them, mostly to cmsd.
@@ -241,7 +241,7 @@ class OpenVerifyMetrics {
     // unverified is a client redirect that did not pass verify or the positive cache.
     void RecordLocationSource(const std::string& source, const std::string& disposition);
     // Wall time of one Rucio list_replicas (cache miss).
-    // One background lookup of OpenVerifyLocateShadow. status and via index OpenVerifyLocation::Status and Via.
+    // One background lookup of OpenVerifyLocateService. status and via index OpenVerifyLocation::Status and Via.
     struct LocateSample {
         bool davs{false};
         OpenVerifyCmsdAnswer cmsd{OpenVerifyCmsdAnswer::Other};
@@ -416,7 +416,7 @@ class OpenVerifyMetrics {
     static_assert(std::size(kCmsdAnswers) == static_cast<size_t>(OpenVerifyCmsdAnswer::Count));
     static constexpr const char* kLocateStatus[] = {"found", "absent", "unknown"};
     static constexpr const char* kLocateVia[] = {"file_cache", "directory", "hint", "broadcast", "redirector"};
-    std::atomic<uint64_t> m_locate_shadow[2][std::size(kCmsdAnswers)][std::size(kLocateStatus)]{};
+    std::atomic<uint64_t> m_locate_answers[2][std::size(kCmsdAnswers)][std::size(kLocateStatus)]{};
     std::atomic<uint64_t> m_locate_via[2][std::size(kLocateVia)][std::size(kLocateStatus)]{};
     std::atomic<uint64_t> m_locate_stats[2]{};
     std::atomic<uint64_t> m_locate_broadcasts[2][2]{};
@@ -454,7 +454,7 @@ class OpenVerifyMetrics {
     // Rucio list_replicas RTT (cache miss).
     DelayHistogram m_locate_rtt_rucio;
     // Background lookups that sent at least one stat.
-    DelayHistogram m_locate_rtt_shadow;
+    DelayHistogram m_locate_rtt_sites;
 
     mutable std::mutex m_failure_mtx;
     mutable std::unordered_map<std::string, std::unique_ptr<PerFailureMetrics>> m_failures_by_target_reason;

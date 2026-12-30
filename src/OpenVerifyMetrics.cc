@@ -658,8 +658,8 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
 
     // Only after the first list of sites, so that a server without the locator does not export zeros.
     if (m_locate_sites[0].load(std::memory_order_relaxed) || m_locate_sites[1].load(std::memory_order_relaxed)) {
-        emit_delay_hist("xrootd_openverify_shadow_locate_seconds",
-                        "Wall time of one background lookup that sent at least one stat.", "sites", m_locate_rtt_shadow);
+        emit_delay_hist("xrootd_openverify_locator_seconds",
+                        "Wall time of one background lookup that sent at least one stat.", "sites", m_locate_rtt_sites);
         const auto counter = [&](const char* name, const char* help, const char* type = "counter") {
             body << "# HELP " << name << " " << help << "\n# TYPE " << name << " " << type << "\n";
         };
@@ -671,7 +671,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
         };
         const auto protocol = [&](int d) { return label("protocol", ProtocolLabel(d)); };
 
-        const char* name = "xrootd_openverify_shadow_locate_total";
+        const char* name = "xrootd_openverify_locator_lookups_total";
         counter(name, "Background lookups of files that are not in Rucio, by the answer of cmsd and of the locator.");
         for (int d = 0; d < 2; ++d) {
             for (size_t c = 0; c < std::size(kCmsdAnswers); ++c) {
@@ -679,11 +679,11 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                     sample(name,
                            protocol(d) + "," + label("cmsd", kCmsdAnswers[c]) + "," +
                                label("locator", kLocateStatus[r]),
-                           m_locate_shadow[d][c][r].load(std::memory_order_relaxed));
+                           m_locate_answers[d][c][r].load(std::memory_order_relaxed));
                 }
             }
         }
-        name = "xrootd_openverify_shadow_locate_via_total";
+        name = "xrootd_openverify_locator_via_total";
         counter(name, "Background lookups by the step that settled them.");
         for (int d = 0; d < 2; ++d) {
             for (size_t v = 0; v < std::size(kLocateVia); ++v) {
@@ -694,12 +694,12 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                 }
             }
         }
-        name = "xrootd_openverify_shadow_locate_stats_total";
+        name = "xrootd_openverify_locator_stats_total";
         counter(name, "Stats sent to sites by background lookups.");
         for (int d = 0; d < 2; ++d) {
             sample(name, protocol(d), m_locate_stats[d].load(std::memory_order_relaxed));
         }
-        name = "xrootd_openverify_shadow_locate_broadcasts_total";
+        name = "xrootd_openverify_locator_broadcasts_total";
         counter(name, "Stats sent to all sites by background lookups, for a file or for its directory.");
         for (int d = 0; d < 2; ++d) {
             for (int t = 0; t < 2; ++t) {
@@ -707,16 +707,16 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                        m_locate_broadcasts[d][t].load(std::memory_order_relaxed));
             }
         }
-        name = "xrootd_openverify_shadow_locate_site_total";
+        name = "xrootd_openverify_locator_site_total";
         counter(name, "Files that cmsd and the locator found, by comparison of the data servers.");
         for (size_t i = 0; i < std::size(kCompareResults); ++i) {
             sample(name, label("result", kCompareResults[i]), m_locate_site[i].load(std::memory_order_relaxed));
         }
-        name = "xrootd_openverify_shadow_locate_dropped_total";
+        name = "xrootd_openverify_locator_dropped_total";
         counter(name, "Background lookups dropped because the queue was full.");
         body << name << (m_instance_label.empty() ? "" : "{xrootd_instance=\"" + m_instance_label + "\"}") << " "
              << m_locate_dropped.load(std::memory_order_relaxed) << "\n";
-        name = "xrootd_openverify_shadow_locate_sites";
+        name = "xrootd_openverify_locator_sites";
         counter(name, "Sites that the locator can ask. Sites without recent answers are left out.", "gauge");
         for (int d = 0; d < 2; ++d) {
             sample(name, protocol(d), m_locate_sites[d].load(std::memory_order_relaxed));
@@ -1284,7 +1284,7 @@ void OpenVerifyMetrics::RecordLocate(const LocateSample& sample) {
     const auto add = [](std::atomic<uint64_t>& counter, uint64_t n = 1) {
         counter.fetch_add(n, std::memory_order_relaxed);
     };
-    add(m_locate_shadow[sample.davs][static_cast<size_t>(sample.cmsd)][sample.status]);
+    add(m_locate_answers[sample.davs][static_cast<size_t>(sample.cmsd)][sample.status]);
     add(m_locate_via[sample.davs][sample.via][sample.status]);
     add(m_locate_stats[sample.davs], sample.stats);
     add(m_locate_broadcasts[sample.davs][0], sample.file_broadcasts);
@@ -1292,7 +1292,7 @@ void OpenVerifyMetrics::RecordLocate(const LocateSample& sample) {
     for (size_t i = 0; sample.site && i < std::size(kCompareResults); ++i) {
         if (std::strcmp(sample.site, kCompareResults[i]) == 0) add(m_locate_site[i]);
     }
-    if (sample.stats) ObserveHistogram(m_locate_rtt_shadow, sample.seconds);
+    if (sample.stats) ObserveHistogram(m_locate_rtt_sites, sample.seconds);
     NoteUpdate();
 }
 

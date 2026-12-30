@@ -117,7 +117,7 @@ OpenVerifyFileSystem::OpenVerifyFileSystem(XrdSfsFileSystem* nativeFS, XrdSysLog
     // Observe mode does not ask Rucio, so it does not know which files are missing there.
     if (!m_observe) {
         const char* ca_dir = std::getenv("X509_CERT_DIR");
-        m_locate_shadow = OpenVerifyLocateShadow::FromEnv(
+        m_locate = OpenVerifyLocateService::FromEnv(
             m_log, m_metrics, m_rucio,
             {m_ov_cert, m_ov_key, ca_dir && *ca_dir ? ca_dir : "/etc/grid-security/certificates"});
     }
@@ -139,7 +139,7 @@ OpenVerifyFile* OpenVerifyFileSystem::Wrap(std::unique_ptr<XrdSfsFile> f) {
     if (!f) return nullptr;
     return new OpenVerifyFile(std::move(f), m_log, m_cache, m_metrics, m_single_flight, m_host_reliability, m_rucio,
                               m_observe, m_direct_server, m_ov_cert, m_ov_key, m_skip_prefixes, m_static_redirect,
-                              m_locate_shadow.get());
+                              m_locate.get());
 }
 
 XrdSfsFile* OpenVerifyFileSystem::newFile(char* user, int monid) {

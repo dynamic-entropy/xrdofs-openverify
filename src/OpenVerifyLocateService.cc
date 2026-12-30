@@ -1,4 +1,4 @@
-#include "OpenVerifyLocateShadow.hh"
+#include "OpenVerifyLocateService.hh"
 
 #include <algorithm>
 #include <cstdlib>
@@ -69,7 +69,7 @@ std::pair<std::string, int> Endpoint(const std::string& in) {
 
 }  // namespace
 
-std::unique_ptr<OpenVerifyLocateShadow> OpenVerifyLocateShadow::FromEnv(XrdSysError& log, OpenVerifyMetrics& metrics,
+std::unique_ptr<OpenVerifyLocateService> OpenVerifyLocateService::FromEnv(XrdSysError& log, OpenVerifyMetrics& metrics,
                                                                         OpenVerifyRucio& rucio,
                                                                         OpenVerifyStatCredentials credentials) {
     const std::string mode = Env("XRD_OPENVERIFY_LOCATE", "");
@@ -93,10 +93,10 @@ std::unique_ptr<OpenVerifyLocateShadow> OpenVerifyLocateShadow::FromEnv(XrdSysEr
                                 " timeout=" + std::to_string(config.timeout_seconds);
     log.Emsg(" INFO", message.c_str());
     auto prober = OpenVerifyMakeStatProber(std::move(credentials), config.timeout_seconds);
-    return std::make_unique<OpenVerifyLocateShadow>(log, metrics, &rucio, std::move(prober), std::move(config));
+    return std::make_unique<OpenVerifyLocateService>(log, metrics, &rucio, std::move(prober), std::move(config));
 }
 
-OpenVerifyLocateShadow::OpenVerifyLocateShadow(XrdSysError& log, OpenVerifyMetrics& metrics, OpenVerifyRucio* rucio,
+OpenVerifyLocateService::OpenVerifyLocateService(XrdSysError& log, OpenVerifyMetrics& metrics, OpenVerifyRucio* rucio,
                                                std::unique_ptr<OpenVerifyStatProber> prober, Config config)
     : m_log(log), m_metrics(metrics), m_rucio(rucio), m_config(std::move(config)), m_prober(std::move(prober)) {
     OpenVerifyLocatorConfig locator;
@@ -107,7 +107,7 @@ OpenVerifyLocateShadow::OpenVerifyLocateShadow(XrdSysError& log, OpenVerifyMetri
     for (size_t i = 0; i < m_config.workers; ++i) m_threads.emplace_back([this] { Work(); });
 }
 
-OpenVerifyLocateShadow::~OpenVerifyLocateShadow() {
+OpenVerifyLocateService::~OpenVerifyLocateService() {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_stop = true;
@@ -118,7 +118,7 @@ OpenVerifyLocateShadow::~OpenVerifyLocateShadow() {
     m_prober.reset();  // late answers still use the locator
 }
 
-void OpenVerifyLocateShadow::Submit(const std::string& lfn, bool davs, OpenVerifyRucioLookupResult rucio,
+void OpenVerifyLocateService::Submit(const std::string& lfn, bool davs, OpenVerifyRucioLookupResult rucio,
                                     const std::string& outcome, const std::string& cmsd_host,
                                     const std::string& data_server) {
     // Only files that Rucio does not know. Skipped is a path in RUCIO_IGNORE_PREFIX.
@@ -136,12 +136,12 @@ void OpenVerifyLocateShadow::Submit(const std::string& lfn, bool davs, OpenVerif
     m_metrics.RecordLocateDropped();
 }
 
-void OpenVerifyLocateShadow::Drain() {
+void OpenVerifyLocateService::Drain() {
     std::unique_lock<std::mutex> lock(m_mutex);
     m_idle.wait(lock, [this] { return m_queue.empty() && m_running == 0; });
 }
 
-void OpenVerifyLocateShadow::Work() {
+void OpenVerifyLocateService::Work() {
     std::unique_lock<std::mutex> lock(m_mutex);
     while (true) {
         m_wake.wait(lock, [this] { return m_stop || !m_queue.empty(); });
@@ -157,7 +157,7 @@ void OpenVerifyLocateShadow::Work() {
     }
 }
 
-void OpenVerifyLocateShadow::Run(const Job& job) {
+void OpenVerifyLocateService::Run(const Job& job) {
     const auto start = std::chrono::steady_clock::now();
     const auto result = m_locator->Locate(job.lfn, job.davs);
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
@@ -190,7 +190,7 @@ void OpenVerifyLocateShadow::Run(const Job& job) {
     if (only_cmsd || only_locator || other_site) WriteDisagreement(job, result, site);
 }
 
-void OpenVerifyLocateShadow::WriteDisagreement(const Job& job, const OpenVerifyLocation& found, const char* site) {
+void OpenVerifyLocateService::WriteDisagreement(const Job& job, const OpenVerifyLocation& found, const char* site) {
     static const bool enabled = Env("XRD_OPENVERIFY_AUDIT", "") == "1";
     if (!enabled) return;
     using namespace std::chrono;
@@ -213,7 +213,7 @@ void OpenVerifyLocateShadow::WriteDisagreement(const Job& job, const OpenVerifyL
     m_metrics.RecordAuditWrite(ok);
 }
 
-void OpenVerifyLocateShadow::RefreshLoop() {
+void OpenVerifyLocateService::RefreshLoop() {
     std::unique_lock<std::mutex> lock(m_mutex);
     while (!m_stop) {
         lock.unlock();
@@ -225,7 +225,7 @@ void OpenVerifyLocateShadow::RefreshLoop() {
     }
 }
 
-std::chrono::seconds OpenVerifyLocateShadow::Refresh() {
+std::chrono::seconds OpenVerifyLocateService::Refresh() {
     const auto list = m_rucio->Get("/rses/");
     const auto names = list ? OpenVerifySiteNames(*list) : std::vector<std::string>{};
     std::vector<OpenVerifySite> sites;

@@ -186,7 +186,7 @@ OpenVerifyFile::OpenVerifyFile(std::unique_ptr<XrdSfsFile> wrapF, XrdSysError& l
                                OpenVerifyHostReliability& host_reliability, OpenVerifyRucio& rucio, bool observe,
                                bool direct_server, std::string ov_cert, std::string ov_key,
                                std::vector<std::string> skip_prefixes, const OpenVerifyStaticRedirect& static_redirect,
-                               OpenVerifyLocateShadow* locate_shadow)
+                               OpenVerifyLocateService* locate)
     : XrdSfsFile(*wrapF),  // share ErrInfo with the wrapped OFS file
       m_wrapped(std::move(wrapF)),
       m_log(log),
@@ -201,7 +201,7 @@ OpenVerifyFile::OpenVerifyFile(std::unique_ptr<XrdSfsFile> wrapF, XrdSysError& l
       m_ov_key(std::move(ov_key)),
       m_skip_prefixes(std::move(skip_prefixes)),
       m_static_redirect(static_redirect),
-      m_locate_shadow(locate_shadow) {}
+      m_locate(locate) {}
 
 int OpenVerifyFile::Locate(const char* fileName, const XrdSecEntity* client, const char* opaque) {
     m_locate_only = true;
@@ -432,8 +432,8 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                                                              max_retries);
         fallback.Finish(m_metrics, m_log, pathStr, term, cmsd_sites_tried, client, opaque);
         m_metrics.RecordOpenOutcome(term.outcome);
-        if (m_locate_shadow) {
-            m_locate_shadow->Submit(pathStr, rucio_only, fallback.status, term.outcome, fallback.gateway,
+        if (m_locate) {
+            m_locate->Submit(pathStr, rucio_only, fallback.status, term.outcome, fallback.gateway,
                                     fallback.data_server);
         }
         if (term.record_retry_exhausted) m_metrics.RecordOpenRetryExhausted();

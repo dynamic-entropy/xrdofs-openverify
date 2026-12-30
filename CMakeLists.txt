@@ -33,7 +33,7 @@ add_library(XrdOfsOpenVerify SHARED
     src/OpenVerifySiteMap.cc
     src/OpenVerifyLocator.cc
     src/OpenVerifyStatProbers.cc
-    src/OpenVerifyLocateShadow.cc
+    src/OpenVerifyLocateService.cc
 )
 
 target_include_directories(XrdOfsOpenVerify

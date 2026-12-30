@@ -27,7 +27,7 @@ class XrdSysError;
 //                                    asked last (default xrootd-cms.infn.it)
 //
 // With XRD_OPENVERIFY_AUDIT=1, disagreements go to <XRD_OPENVERIFY_AUDIT_PATH>.locate.jsonl.
-class OpenVerifyLocateShadow {
+class OpenVerifyLocateService {
    public:
     struct Config {
         std::vector<std::string> prefixes;
@@ -38,14 +38,14 @@ class OpenVerifyLocateShadow {
     };
 
     // Null when not enabled.
-    static std::unique_ptr<OpenVerifyLocateShadow> FromEnv(XrdSysError& log, OpenVerifyMetrics& metrics,
+    static std::unique_ptr<OpenVerifyLocateService> FromEnv(XrdSysError& log, OpenVerifyMetrics& metrics,
                                                            OpenVerifyRucio& rucio,
                                                            OpenVerifyStatCredentials credentials);
 
     // `rucio` null: the sites come from SetSites (tests).
-    OpenVerifyLocateShadow(XrdSysError& log, OpenVerifyMetrics& metrics, OpenVerifyRucio* rucio,
+    OpenVerifyLocateService(XrdSysError& log, OpenVerifyMetrics& metrics, OpenVerifyRucio* rucio,
                            std::unique_ptr<OpenVerifyStatProber> prober, Config config);
-    ~OpenVerifyLocateShadow();
+    ~OpenVerifyLocateService();
 
     void SetSites(std::vector<OpenVerifySite> sites) { m_locator->SetSites(std::move(sites)); }
 

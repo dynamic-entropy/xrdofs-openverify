@@ -8,7 +8,7 @@
 
 #include "OpenVerifyCache.hh"
 #include "OpenVerifyHostReliability.hh"
-#include "OpenVerifyLocateShadow.hh"
+#include "OpenVerifyLocateService.hh"
 #include "OpenVerifyMetrics.hh"
 #include "OpenVerifyRucio.hh"
 #include "OpenVerifySingleFlight.hh"
@@ -137,7 +137,7 @@ class OpenVerifyFileSystem : public XrdSfsFileSystem {
     std::string m_ov_cert;
     std::string m_ov_key;
     // Null unless XRD_OPENVERIFY_LOCATE=shadow. Last, because its threads use the members above.
-    std::unique_ptr<OpenVerifyLocateShadow> m_locate_shadow;
+    std::unique_ptr<OpenVerifyLocateService> m_locate;
 
    private:
     void Configure();
@@ -210,7 +210,7 @@ class OpenVerifyFile : public XrdSfsFile {
                    OpenVerifyMetrics& metrics, OpenVerifySingleFlight& single_flight,
                    OpenVerifyHostReliability& host_reliability, OpenVerifyRucio& rucio, bool observe,
                    bool direct_server, std::string ov_cert, std::string ov_key, std::vector<std::string> skip_prefixes,
-                   const OpenVerifyStaticRedirect& static_redirect, OpenVerifyLocateShadow* locate_shadow = nullptr);
+                   const OpenVerifyStaticRedirect& static_redirect, OpenVerifyLocateService* locate = nullptr);
 
     std::unique_ptr<XrdSfsFile> m_wrapped;
     XrdSysError& m_log;
@@ -225,7 +225,7 @@ class OpenVerifyFile : public XrdSfsFile {
     const std::string m_ov_key;
     const std::vector<std::string> m_skip_prefixes;
     const OpenVerifyStaticRedirect& m_static_redirect;
-    OpenVerifyLocateShadow* const m_locate_shadow;
+    OpenVerifyLocateService* const m_locate;
 
    private:
     bool m_locate_only{false};
