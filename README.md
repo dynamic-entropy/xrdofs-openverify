@@ -78,7 +78,7 @@ OpenVerify sanitizes the **inbound** open path once to a CMS LFN (substring from
 | Case | Status |
 |------|--------|
 | Rucio has no copy for HTTP, or the path is in `RUCIO_IGNORE_PREFIX` or `SKIP_PREFIX` | 502 for paths with a static `xrootd.redirect` (normally `/store`), else 404 |
-| Rucio has copies, but none passed the check | 502 |
+| Rucio has copies or the live locator found some, but none passed the check | 502 |
 | The Rucio lookup failed, or the live locator took too long or was too busy | 504 |
 | `PUT`, `MKCOL` and other changes | 403 |
 

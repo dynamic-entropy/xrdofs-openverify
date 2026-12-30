@@ -20,7 +20,7 @@ BuildRequires:  libmaxminddb-devel
 BuildRequires:  geolite2-country
 
 Requires:       xrootd-server%{?_isa} >= %{xrootd_min_evr}
-Requires:       libcurl%{?_isa}
+Requires:       libcurl%{?_isa} >= 7.68.0
 Requires(post): systemd
 
 %description

@@ -315,7 +315,7 @@ void Test_ExcludedSites() {
     f.locator.Forget(lfn, false);
     Expect(!f.locator.Cached({lfn, false, {}, true, {}}) && f.Count(lfn) > 0, "a forgotten file is looked for again");
     const auto names = f.locator.SitesWith(
-        true, [](const std::string& host, int port) { return port == 1095 && (host == "D" || host == "B"); });
+        lfn, true, [](const std::string& host, int port) { return port == 1095 && (host == "D" || host == "B"); });
     Expect(names == std::vector<std::string>{"B", "D"}, "sites by endpoint");
 }
 
@@ -325,6 +325,36 @@ void Test_ADirectoryIsNotAFile() {
     f.Count("/store/user/u/d");
     Expect(f.last.status == Status::Directory, "a directory is not a found file");
     Expect(f.Count("/store/user/u/d") == 0 && f.last.status == Status::Directory, "and it is remembered");
+}
+
+// The rule of CERNBox gives a full URL. The host depends on the user name.
+void Test_ARuleCanGiveAnotherHost() {
+    Fixture f;
+    auto home = Site("home-");
+    home.davs->tfc_proto = "webdav";
+    home.davs->tfc = {{"webdav", "", "davs://home-$1:8444/eos/store/user/$1$2", std::regex("/store/user/(\\w)(.*)")}};
+    f.locator.SetSites({home});
+    const std::string lfn = "/store/user/u/d/1";
+    f.prober.content["home-u"] = {"/store/user/u/d/1"};
+    f.Count(lfn, true);
+    Expect(f.last.status == Status::Found && f.last.host == "home-u" && f.last.port == 8444,
+           "the endpoint is the one of the PFN");
+    const auto is_home = [](const std::string& host, int port) { return host == "home-u" && port == 8444; };
+    Expect(f.locator.SitesWith(lfn, true, is_home).size() == 1, "a failed host is recognized");
+    Expect(f.locator.SitesWith("/store/user/v/d/1", true, is_home).empty(), "also when it is another one");
+}
+
+void Test_ARuleCanLackTheDirectory() {
+    Fixture f;
+    auto site = Site("E");
+    site.root->tfc_proto = "direct";
+    site.root->tfc = {{"direct", "", "/store/$1", std::regex("/store/(.*[.]root)")}};
+    f.locator.SetSites({Site("A"), site});
+    f.Count("/store/user/u/d/1.root");
+    Expect(f.last.status == Status::Absent, "nobody has the file");
+    f.prober.content["E"] = {"/store/user/u/d/2.root"};
+    f.Count("/store/user/u/d/2.root");
+    Expect(f.last.rse == "E", "the site is still asked for other files of the directory");
 }
 
 // A client gets the answer for a missing file before the search for its directory.
@@ -536,15 +566,20 @@ void Test_ShadowIsOffByDefault() {
 
 // Nothing listens on the port, so both probers must report "unknown", also when they are destroyed.
 void Test_ProbersReportUnreachableSites() {
-    std::atomic<int> unknown{0}, other{0};
-    const auto count = [&](Answer answer) { ++(answer == Answer::Unknown ? unknown : other); };
+    std::atomic<int> answers[3]{}, other{0};
+    const auto count = [&](int i) {
+        return [&, i](Answer answer) {
+            ++answers[i];
+            other += answer != Answer::Unknown;
+        };
+    };
     {
         auto prober = OpenVerifyMakeStatProber({}, 2);
-        prober->Stat("root://127.0.0.1:1//store/f", false, count);
-        prober->Stat("davs://127.0.0.1:1/store/f", true, count);
-        prober->Stat("http://127.0.0.1:1/store/f", true, count);
+        prober->Stat("root://127.0.0.1:1//store/f", false, count(0));
+        prober->Stat("davs://127.0.0.1:1/store/f", true, count(1));
+        prober->Stat("http://127.0.0.1:1/store/f", true, count(2));
     }
-    Expect(unknown == 3 && other == 0, "every stat gets exactly one answer");
+    Expect(answers[0] == 1 && answers[1] == 1 && answers[2] == 1 && other == 0, "every stat gets exactly one answer");
 }
 
 }  // namespace
@@ -571,6 +606,8 @@ int main() {
     Test_SilentRedirector();
     Test_ExcludedSites();
     Test_ADirectoryIsNotAFile();
+    Test_ARuleCanGiveAnotherHost();
+    Test_ARuleCanLackTheDirectory();
     Test_SettledBeforeTheDirectorySearch();
     Test_NoWaitForAnotherSearch();
     Test_ASkippedSiteStaysACandidate();

@@ -149,10 +149,13 @@ constexpr int kLocatorRetrySeconds = 2;
 constexpr int kMaxLocatorSites = 3;
 
 // XRootD turns the error into the HTTP status.
-void SetHttpError(XrdOucErrInfo& err, OpenVerifyRucioLookupResult status, bool static_redirect, bool search_failed) {
+void SetHttpError(XrdOucErrInfo& err, OpenVerifyRucioLookupResult status, bool static_redirect, bool search_failed,
+                  bool copy_failed) {
     using Result = OpenVerifyRucioLookupResult;
     if (search_failed) {
         err.setErrInfo(ETIMEDOUT, "the search for the file at the sites took too long");  // 504
+    } else if (copy_failed) {
+        err.setErrInfo(EHOSTUNREACH, "no copy of the file is available over HTTP");  // 502
     } else if (status == Result::Timeout || status == Result::Error || status == Result::AuthError) {
         err.setErrInfo(ETIMEDOUT, "the Rucio lookup failed");  // 504
     } else if (status == Result::Ok) {
@@ -462,8 +465,11 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     m_found_by_locator = accepted_from_locator;
 
     if (rucio_only && !accepted && !locator_wait) {
+        // A finished search counts as a clear answer, also if it is "unknown". Some site nearly always fails to
+        // answer, so otherwise a missing file would never give a 404.
         const bool search_failed = use_locator && located.state != OpenVerifyLocateService::Answer::State::Done;
-        SetHttpError(error, fallback.status, m_static_redirect.Applies(fileName, opaque), search_failed);
+        SetHttpError(error, fallback.status, m_static_redirect.Applies(fileName, opaque), search_failed,
+                     locator_sites_tried > 0);
     }
     if (m_locate_only) return accepted ? SFS_REDIRECT : locator_wait ? rc : SFS_ERROR;
 

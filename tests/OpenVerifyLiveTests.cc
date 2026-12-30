@@ -437,6 +437,10 @@ void Test_HttpNeverUsesCmsd() {
     ExpectOpen(d.Open(lfn, true), "https://a.example:1095" + lfn, "found over HTTP");
     ExpectOpen(d.Stat(lfn, true), "https://a.example:1095" + lfn, "also for HEAD");
     ExpectOpen(d.Open("/store/user/u/d/8.root", true), "error " + std::to_string(ENOENT), "404 if no site has it");
+    const std::string bad = "/store/user/u/d/9.root";
+    d.sites.files["a"].insert(bad);
+    d.Check("a", 1095, bad, false);
+    ExpectOpen(d.Open(bad, true), "error " + std::to_string(EHOSTUNREACH), "502 if the copy cannot be read");
     Expect(d.cmsd_opens == 0, "cmsd is never asked");
 }
 
@@ -451,6 +455,38 @@ void Test_FullQueue() {
     Expect(d.Open("/store/user/u/d1/1.root") == "wait" && d.Open("/store/user/u/d2/1.root") == "wait", "queued");
     ExpectOpen(d.Open("/store/user/u/d3/1.root"), "cmsd.example:1094", "cmsd at once if the queue is full");
     ExpectOpen(d.Open("/store/user/u/d3/1.root", true), "error " + std::to_string(ETIMEDOUT), "an error for HTTP");
+}
+
+void Test_ParkedSearchesFillTheQueue() {
+    auto config = LiveConfig();
+    config.workers = 2;
+    config.max_queue = 2;
+    config.client_wait = Milliseconds(100);
+    Daemon d(config);
+    d.sites.hold = true;
+    const std::string dir = "/store/user/u/d/";
+    d.CheckCmsd(dir + "4");
+    for (const char* name : {"1", "2", "3"}) ExpectOpen(d.Open(dir + name), "wait", "one runs and two are parked");
+    ExpectOpen(d.Open(dir + "4"), "cmsd.example:1094", "parked searches count for the limit");
+    ExpectOpen(d.Open(dir + "2"), "wait", "a retry still joins its search");
+    d.sites.Release();
+    d.locate->Drain();
+    ExpectOpen(d.Open(dir + "4", true), "error " + std::to_string(ENOENT), "and there is room again");
+}
+
+void Test_ComparisonsOfASlowSearchAreLimited() {
+    auto config = LiveConfig();
+    config.client_wait = config.limit_root = Milliseconds(1);
+    Daemon d(config);
+    const std::string lfn = "/store/user/u/d/1";
+    d.CheckCmsd(lfn);
+    d.sites.hold = true;
+    for (int i = 0; i < 150; ++i) d.Open(lfn);
+    Expect(d.cmsd_opens == 150, "all retries go to cmsd");
+    d.sites.Release();
+    d.locate->Drain();
+    Expect(HasMetric(d, "locator_lookups_total{protocol=\"root\",cmsd=\"found\",locator=\"absent\"} 100"),
+           "100 of them are compared");
 }
 
 // Files of a new directory wait for the first search there without a worker each.
@@ -540,6 +576,8 @@ int main() {
     Test_SlowSearch();
     Test_HttpNeverUsesCmsd();
     Test_FullQueue();
+    Test_ParkedSearchesFillTheQueue();
+    Test_ComparisonsOfASlowSearchAreLimited();
     Test_OneDirectoryDoesNotBlockTheWorkers();
     Test_ManyClients();
     std::filesystem::remove_all(base);

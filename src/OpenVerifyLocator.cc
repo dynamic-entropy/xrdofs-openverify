@@ -1,6 +1,9 @@
 #include "OpenVerifyLocator.hh"
 
 #include <algorithm>
+#include <tuple>
+
+#include "OpenVerifyUrl.hh"
 
 namespace {
 
@@ -30,6 +33,16 @@ std::string Head(const std::string& path, int n) {
     return path.substr(0, pos);
 }
 
+// A rule can give a full URL with another host. At CERNBox it depends on the user name.
+std::pair<std::string, int> Endpoint(const OpenVerifySiteProtocol& protocol, const std::string& lfn) {
+    if (std::any_of(protocol.tfc.begin(), protocol.tfc.end(),
+                    [](const auto& rule) { return rule.out.find("://") != std::string::npos; })) {
+        const auto parts = OpenVerifyUrl::DescribeRedirect(protocol.Pfn(lfn), -1);
+        if (!parts.host.empty() && parts.port > 0) return {parts.host, parts.port};
+    }
+    return {protocol.host, protocol.port};
+}
+
 }  // namespace
 
 // The answers to the stats of one lookup step. Late answers can arrive after the caller has left.
@@ -39,6 +52,7 @@ struct OpenVerifyLocator::Wave {
     size_t pending{0};
     std::vector<std::string> asked;
     std::vector<std::string> skipped;  // left out for lack of answers
+    std::vector<std::string> no_path;  // have no rule for this path
     std::vector<std::string> found;
     std::vector<std::string> directories;  // the ones in `found` where the path is a directory
     std::vector<std::string> absent;
@@ -139,7 +153,11 @@ size_t OpenVerifyLocator::Ask(const std::shared_ptr<Wave>& wave, const Sites& si
             if (Contains(wave->asked, site.rse)) continue;
         }
         auto pfn = protocol->Pfn(path);
-        if (pfn.empty()) continue;
+        if (pfn.empty()) {
+            std::lock_guard<std::mutex> lock(wave->mutex);
+            wave->no_path.push_back(site.rse);
+            continue;
+        }
         if (!Usable(site.rse, davs)) {
             std::lock_guard<std::mutex> lock(wave->mutex);
             if (!Contains(wave->skipped, site.rse)) wave->skipped.push_back(site.rse);
@@ -264,8 +282,7 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
         result.redirector = redirector(*site);
         if (result.redirector) result.via = Via::Redirector;
         result.pfn = site->Protocol(davs)->Pfn(lfn);
-        result.host = site->Protocol(davs)->host;
-        result.port = site->Protocol(davs)->port;
+        std::tie(result.host, result.port) = Endpoint(*site->Protocol(davs), lfn);
         Remember(request, result, &*site);
         return result;
     }
@@ -276,6 +293,8 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
         std::lock_guard<std::mutex> lock(wave->mutex);
         result.skipped = wave->skipped;
     }
+    // Sites that were left out do not make the result unknown, because some site is nearly always down. They are
+    // in `skipped`, and Usable() asks them all when it is more than half of them.
     bool only_redirector = checked && checked->only_redirector;
     result.status = unclear.empty() && !only_redirector ? Status::Absent : Status::Unknown;
     if (!checked) {
@@ -300,8 +319,9 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
                     redirectors += has && redirector(site);
                     // A redirector does not answer for a missing path. It waits for its sites for minutes.
                     // A site that was left out stays a candidate. It is asked when it works again.
+                    // A site can have a rule for the file and none for its directory.
                     if (has || (!redirector(site) && Contains(candidates, site.rse)) ||
-                        Contains(directory_wave->skipped, site.rse)) {
+                        Contains(directory_wave->skipped, site.rse) || Contains(directory_wave->no_path, site.rse)) {
                         known.candidates.push_back(site.rse);
                     }
                 }
@@ -341,7 +361,7 @@ void OpenVerifyLocator::Forget(const std::string& lfn, bool davs) {
 }
 
 std::vector<std::string> OpenVerifyLocator::SitesWith(
-    bool davs, const std::function<bool(const std::string& host, int port)>& match) {
+    const std::string& lfn, bool davs, const std::function<bool(const std::string& host, int port)>& match) {
     std::shared_ptr<const Sites> sites;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -350,7 +370,9 @@ std::vector<std::string> OpenVerifyLocator::SitesWith(
     std::vector<std::string> names;
     for (const auto& site : *sites) {
         const auto& protocol = site.Protocol(davs);
-        if (protocol && match(protocol->host, protocol->port)) names.push_back(site.rse);
+        if (!protocol) continue;
+        const auto [host, port] = Endpoint(*protocol, lfn);
+        if (match(host, port)) names.push_back(site.rse);
     }
     std::sort(names.begin(), names.end());
     return names;

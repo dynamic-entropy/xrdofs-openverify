@@ -112,8 +112,8 @@ struct OpenVerifyLocateRequest {
     std::vector<std::string> exclude;  // RSEs that must not be asked, sorted. The result is cached separately
     // False: return nothing instead of waiting for another thread that looks for the same directory.
     bool wait{true};
-    // Called at most once, as soon as the result is known. A search for a missing file goes on after that,
-    // to learn which sites have the directory.
+    // Called at most once, as soon as the result is known, by the thread that called Locate() and before it
+    // returns. A search for a missing file goes on after that, to learn which sites have the directory.
     std::function<void(const OpenVerifyLocation&)> settled{};
 };
 
@@ -145,7 +145,8 @@ class OpenVerifyLocator {
     // The file is not usable where it was found. The next lookup asks the sites again.
     void Forget(const std::string& lfn, bool davs);
     // The RSEs with such an endpoint, sorted.
-    std::vector<std::string> SitesWith(bool davs, const std::function<bool(const std::string& host, int port)>& match);
+    std::vector<std::string> SitesWith(const std::string& lfn, bool davs,
+                                       const std::function<bool(const std::string& host, int port)>& match);
 
     // /store/user/<name>, /store/group/<group>/<area> or an unmerged dataset. These often use one
     // site for all their directories. Empty for other paths.

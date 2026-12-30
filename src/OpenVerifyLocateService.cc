@@ -11,6 +11,8 @@
 
 namespace {
 
+// Retries of clients during one slow search.
+constexpr size_t kMaxComparisons = 100;
 constexpr auto kRefreshInterval = std::chrono::hours(1);
 constexpr auto kRefreshRetry = std::chrono::seconds(60);    // no sites at all
 constexpr auto kRefreshPartial = std::chrono::minutes(10);  // some sites failed
@@ -157,7 +159,7 @@ OpenVerifyLocateService::Answer OpenVerifyLocateService::Find(
     const std::string& lfn, bool davs, const std::function<bool(const std::string& host, int port)>& rejected,
     std::chrono::steady_clock::time_point deadline) {
     using State = Answer::State;
-    OpenVerifyLocateRequest request{lfn, davs, m_locator->SitesWith(davs, rejected), false, {}};
+    OpenVerifyLocateRequest request{lfn, davs, m_locator->SitesWith(lfn, davs, rejected), false, {}};
     if (const auto cached = m_locator->Cached(request)) {
         RecordStats(davs, *cached, 0);
         return {State::Done, *cached, nullptr};
@@ -169,7 +171,7 @@ OpenVerifyLocateService::Answer OpenVerifyLocateService::Find(
     if (m_stop) return {};
     auto& slot = m_searches[key];
     if (!slot) {
-        if (m_search_queue.size() >= m_config.max_queue) {
+        if (m_search_queue.size() + m_parked_count >= m_config.max_queue) {
             m_searches.erase(key);
             lock.unlock();
             m_metrics.RecordLocateDropped();
@@ -197,10 +199,9 @@ void OpenVerifyLocateService::Compare(const Answer& answer, const std::string& l
     auto result = answer.location;
     if (answer.search) {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (!answer.search->done) {
-            answer.search->comparisons.push_back(std::move(job));
-            return;
-        }
+        auto& waiting = answer.search->comparisons;
+        if (!answer.search->done && waiting.size() < kMaxComparisons) waiting.push_back(std::move(job));
+        if (!answer.search->done) return;
         result = answer.search->result;
     }
     RecordComparison(job, result);
@@ -253,11 +254,13 @@ void OpenVerifyLocateService::RunSearch(const std::shared_ptr<Search>& search, L
     if (!others) m_running_in.erase(directory);
     if (!result && others) {
         m_parked[directory].push_back(search);
+        ++m_parked_count;
         return;
     }
     auto resume = std::vector<std::shared_ptr<Search>>{};
     if (const auto it = m_parked.find(directory); it != m_parked.end()) {
         resume = std::move(it->second);
+        m_parked_count -= resume.size();
         m_parked.erase(it);
     }
     if (!result) resume.push_back(search);  // the other search ended in the meantime

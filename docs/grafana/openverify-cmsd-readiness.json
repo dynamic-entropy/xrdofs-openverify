@@ -2295,7 +2295,7 @@
         "x": 12,
         "y": 91
       },
-      "description": "not_asked: an HTTP client, which gets an error today. stall: CMSD told the client to wait. missing: CMSD had no server.",
+      "description": "not_asked: CMSD was not needed for a file that the live locator found, or the client uses HTTP and never goes to CMSD. stall: CMSD told the client to wait. missing: CMSD had no server.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

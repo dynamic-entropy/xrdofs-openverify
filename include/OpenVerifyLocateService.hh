@@ -90,7 +90,7 @@ class OpenVerifyLocateService {
     // The file could not be read where Find() found it.
     void Forget(const std::string& lfn, bool davs) { m_locator->Forget(lfn, davs); }
     // How the request ended for which Find() gave `answer`. Waits for nothing: if the search still runs,
-    // the comparison with cmsd is recorded at its end.
+    // the comparison with cmsd is recorded at its end, for at most 100 requests per search.
     void Compare(const Answer& answer, const std::string& lfn, bool davs, OpenVerifyRucioLookupResult rucio,
                  const std::string& outcome, const std::string& cmsd_host, const std::string& data_server);
 
@@ -145,6 +145,7 @@ class OpenVerifyLocateService {
     // Only one search at a time looks for a new directory. The others are parked, so that they do not
     // block workers. They continue when a search in that directory has ended.
     std::unordered_map<std::string, std::vector<std::shared_ptr<Search>>> m_parked;
+    size_t m_parked_count{0};
     std::unordered_map<std::string, size_t> m_running_in;
     size_t m_running{0};
     bool m_stop{false};
