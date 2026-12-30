@@ -126,7 +126,7 @@ class HttpLoop {
     }
 
     void Stat(const std::string& pfn, Done done) {
-        // Rucio calls the protocol davs. curl calls it https.
+        // Rucio calls the protocol davs, also in the rules that give a full URL. curl calls it https.
         if (!m_multi || pfn.rfind("davs://", 0) != 0) return done(Answer::Unknown);
         {
             std::lock_guard<std::mutex> lock(m_mutex);

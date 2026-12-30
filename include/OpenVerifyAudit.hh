@@ -17,6 +17,9 @@ class XrdSecEntity;
 const char* OpenVerifyCompareServer(const std::unordered_set<std::string>& rucio_hosts, const std::string& host,
                                     int port);
 
+// The host or host:port as it may be written to an audit file. Empty if it contains anything else, like CGI.
+std::string OpenVerifyAuditHost(const std::string& host);
+
 // Appends to XRD_OPENVERIFY_AUDIT_PATH plus `suffix`. False if the file is not private or not writable.
 bool OpenVerifyAppendAudit(const std::string& line, const char* suffix = "");
 

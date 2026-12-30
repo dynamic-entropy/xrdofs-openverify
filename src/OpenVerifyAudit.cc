@@ -179,6 +179,8 @@ std::string_view Domain(std::string_view host) {
 }
 }  // namespace
 
+std::string OpenVerifyAuditHost(const std::string& host) { return Identifier(host.c_str()); }
+
 const char* OpenVerifyCompareServer(const std::unordered_set<std::string>& rucio_hosts, const std::string& host,
                                     int port) {
     if (host.empty()) return "unknown";

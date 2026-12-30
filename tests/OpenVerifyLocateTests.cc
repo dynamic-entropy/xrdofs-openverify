@@ -47,6 +47,7 @@ class FakeProber : public OpenVerifyStatProber {
             asked[site].push_back(path);
         }
         if (delay.count()) std::this_thread::sleep_for(delay);
+        for (int i = 0; hold && i < 10000; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (silent.count(site)) return done(Answer::Unknown);
         if (!refused.empty() && path.rfind(refused, 0) == 0 && site == "D") return done(Answer::Refused);
         const auto& files = content[site];
@@ -61,6 +62,7 @@ class FakeProber : public OpenVerifyStatProber {
     std::string refused;         // D refuses this path and everything below
     std::set<std::string> mute;  // like a redirector: no answer for a missing path
     std::chrono::milliseconds delay{0};
+    std::atomic<bool> hold{false};  // no answers for now
     std::atomic<int> stats{0};
     std::atomic<int> davs_stats{0};
     std::mutex mutex;
@@ -401,10 +403,11 @@ void Test_SettledBeforeTheDirectorySearch() {
 void Test_NoWaitForAnotherSearch() {
     Fixture f;
     f.prober.content["A"] = {"/store/user/u/d/1", "/store/user/u/d/2"};
-    f.prober.delay = std::chrono::milliseconds(50);
+    f.prober.hold = true;
     std::thread first([&] { f.locator.Locate("/store/user/u/d/1", false); });
     while (!f.prober.stats) std::this_thread::yield();
     Expect(!f.locator.Locate({"/store/user/u/d/2", false, {}, false, {}}), "another thread looks for the directory");
+    f.prober.hold = false;
     first.join();
     Expect(f.locator.Locate({"/store/user/u/d/2", false, {}, false, {}})->rse == "A", "and now it is known");
 }
@@ -509,7 +512,7 @@ void Test_Shadow(const std::string& dir) {
     shadow.Submit("/store/user/u/d/1", false, Rucio::Skipped, "cmsd_verified", "r:1094", "A.one.example:1094");
     shadow.Submit("/store/user/u/d/2", false, Rucio::Empty, "cmsd_error", "", "");
     shadow.Submit("/store/user/u/d/3", false, Rucio::Skipped, "cmsd_verified", "r:1094", "x.three.test:1094");
-    shadow.Submit("/store/user/u/d/9", false, Rucio::Skipped, "cmsd_cache", "r:1094", "x.three.test:1094");
+    shadow.Submit("/store/user/u/d/9", false, Rucio::Skipped, "cmsd_cache", "r:1094?key=private", "x.three.test:1094");
     shadow.Submit("/store/user/u/d/1", true, Rucio::Skipped, "http_refused", "", "");
     shadow.Drain();
     metrics.FlushNow();
@@ -531,6 +534,8 @@ void Test_Shadow(const std::string& dir) {
     const auto records = ReadFile(path);
     Expect(std::count(records.begin(), records.end(), '\n') == 3, "one record per disagreement");
     Expect(records.find("\"locator\":\"absent\"") != std::string::npos, "record of a file that only cmsd found");
+    Expect(records.find("\"cmsd_host\":\"r:1094\"") != std::string::npos, "with the host");
+    Expect(records.find("private") == std::string::npos, "but never with CGI");
     Expect(
         std::filesystem::exists(path) && std::filesystem::status(path).permissions() ==
                                              (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write),

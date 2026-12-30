@@ -164,6 +164,7 @@ OpenVerifyLocateService::Answer OpenVerifyLocateService::Find(
         RecordStats(davs, *cached, 0);
         return {State::Done, *cached, nullptr};
     }
+    // Only requests with the same rejected sites share a search.
     std::string key = (davs ? "davs " : "root ") + lfn;
     for (const auto& rse : request.exclude) key += " -" + rse;
 
@@ -370,8 +371,8 @@ void OpenVerifyLocateService::WriteDisagreement(const Job& job, const OpenVerify
         {"protocol", job.davs ? "davs" : "root"},
         {"rucio", kFallbackReasons[static_cast<size_t>(job.rucio)]},
         {"cmsd", job.cmsd == OpenVerifyCmsdAnswer::Found ? "found" : "missing"},
-        {"cmsd_host", job.cmsd_host},
-        {"data_server", job.data_server},
+        {"cmsd_host", OpenVerifyAuditHost(job.cmsd_host)},
+        {"data_server", OpenVerifyAuditHost(job.data_server)},
         {"locator", StatusName(found.status)},
         {"rse", found.rse},
         {"host", found.host},

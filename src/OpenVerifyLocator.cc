@@ -173,6 +173,7 @@ size_t OpenVerifyLocator::Ask(const std::shared_ptr<Wave>& wave, const Sites& si
     for (const auto& [site, pfn] : targets) {
         // A redirector has no answer for a missing file. That says nothing about its health.
         const bool redirector = !davs && site->root_is_redirector;
+        // Can be called after the search has ended. The owner destroys the prober before the locator.
         m_prober.Stat(pfn, davs, [this, wave, davs, redirector, rse = site->rse](OpenVerifyStatAnswer answer) {
             if (!redirector) NoteAnswer(rse, davs, answer);
             std::lock_guard<std::mutex> lock(wave->mutex);
