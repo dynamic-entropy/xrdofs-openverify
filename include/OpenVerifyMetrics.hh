@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -268,11 +269,20 @@ class OpenVerifyMetrics {
     void RecordLocate(const LocateSample& sample);
     // What cmsd said about a file that the locator looked for, and why Rucio did not settle it.
     void RecordLocateComparison(bool davs, OpenVerifyRucioLookupResult rucio, const std::string& lfn,
-                                OpenVerifyCmsdAnswer cmsd, int status);
+                                OpenVerifyCmsdAnswer cmsd, int status, bool cached);
     // `result` is from OpenVerifyCompareServer, if both found the file.
     void RecordLocateSite(const char* result);
     void RecordLocateDropped();
-    void SetLocateSites(size_t root, size_t davs);
+    enum class LocateAnswer : size_t { Found, Absent, Refused, NoAnswer, Count };
+    void RecordLocateAnswer(const std::string& rse, bool davs, LocateAnswer answer);
+    struct LocateSiteState {
+        std::string rse;
+        bool davs;
+        bool left_out;
+    };
+    // Replaces the whole list.
+    void SetLocateSites(std::vector<LocateSiteState> sites);
+    void SetLocateQueue(size_t queued, size_t parked, size_t busy, size_t workers);
 
     void RecordLocateLatency(const std::string& source, double seconds);
     // After one Rucio HTTP transfer: easy-handle reuse + TCP reuse (CURLINFO_NUM_CONNECTS==0).
@@ -443,7 +453,15 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_locate_broadcasts[2][2]{};
     std::atomic<uint64_t> m_locate_site[std::size(kCompareResults)]{};
     std::atomic<uint64_t> m_locate_dropped{0};
-    std::atomic<uint64_t> m_locate_sites[2]{};
+    // The same requests as in m_locate_answers.
+    std::atomic<uint64_t> m_locate_requests[2][std::size(kFallbackReasons)][std::size(kNamespaces)][2]
+                                           [std::size(kLocateStatus)]{};
+    std::atomic<uint64_t> m_locate_queue[4]{};  // queued, parked, busy workers, all workers
+    static constexpr const char* kSiteAnswers[] = {"found", "absent", "refused", "no_answer"};
+    static_assert(std::size(kSiteAnswers) == static_cast<size_t>(LocateAnswer::Count));
+    mutable std::mutex m_locate_mtx;              // for the next two
+    std::vector<LocateSiteState> m_locate_sites;  // sorted
+    std::map<std::pair<bool, std::string>, std::array<uint64_t, std::size(kSiteAnswers)>> m_locate_site_answers;
     std::atomic<bool> m_locate_on{false};  // has a list of sites. Stays on if no site answers.
     std::atomic<uint64_t> m_opens{0};
     std::atomic<uint64_t> m_loc_rucio_verified{0};

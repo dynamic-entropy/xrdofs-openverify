@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -86,6 +87,8 @@ struct OpenVerifyLocatorConfig {
     std::chrono::milliseconds retry_site{60000};  // between the stats that test such a site again
     size_t max_files{500000};
     size_t max_directories{50000};
+    // Called for every answer, on any thread and without a lock. `changed`: the site is now left out, or no longer.
+    std::function<void(const std::string& rse, bool davs, OpenVerifyStatAnswer answer, bool changed)> on_answer{};
 };
 
 struct OpenVerifyLocation {
@@ -105,6 +108,9 @@ struct OpenVerifyLocation {
     size_t stats{0};
     int file_broadcasts{0};
     int directory_broadcasts{0};
+    // Set if the search sent stats, and shared with the cached copies of its result. For the metrics: true once a
+    // request was counted for this search.
+    std::shared_ptr<std::atomic<bool>> counted{};
 };
 
 struct OpenVerifyLocateRequest {
@@ -136,6 +142,13 @@ class OpenVerifyLocator {
     void SetSites(std::vector<OpenVerifySite> sites);
     // Endpoints for this protocol that are not left out for lack of answers.
     size_t ActiveSites(bool davs) const;
+    struct SiteState {
+        std::string rse;
+        bool davs;
+        bool left_out;  // failed max_unknown times in a row. Also true if it is asked, because most sites failed
+    };
+    // One entry per site and protocol.
+    std::vector<SiteState> SiteStates() const;
 
     // Blocks until the file is found or the sites have answered.
     OpenVerifyLocation Locate(const std::string& lfn, bool davs) { return *Locate({lfn, davs, {}, true, {}}); }
@@ -170,7 +183,10 @@ class OpenVerifyLocator {
     // Retry: the site is left out, but one stat tests it again. The search does not wait for the answer.
     enum class Use { Ask, Retry, Skip };
     Use HowToUse(const std::string& rse, bool davs);
-    void NoteAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer);
+    // The caller holds m_mutex.
+    bool LeftOut(const std::string& rse, bool davs) const;
+    // Returns whether the site is now left out, or no longer.
+    bool NoteAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer);
     // The caller holds m_mutex.
     std::optional<OpenVerifyLocation> CachedLocked(const OpenVerifyLocateRequest& request, Clock::time_point now);
     void Remember(const OpenVerifyLocateRequest& request, const OpenVerifyLocation& result, const OpenVerifySite* site);

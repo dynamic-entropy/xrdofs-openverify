@@ -118,7 +118,14 @@ OpenVerifyLocateService::OpenVerifyLocateService(XrdSysError& log, OpenVerifyMet
     OpenVerifyLocatorConfig locator;
     // The prober gives up first, so that a slow site counts as one without an answer.
     locator.timeout = std::chrono::seconds(m_config.timeout_seconds + 1);
+    locator.on_answer = [this](const std::string& rse, bool davs, OpenVerifyStatAnswer answer, bool changed) {
+        RecordAnswer(rse, davs, answer, changed);
+    };
     m_locator = std::make_unique<OpenVerifyLocator>(*m_prober, locator);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        UpdateQueue();
+    }
     if (m_rucio) m_threads.emplace_back([this] { RefreshLoop(); });
     for (size_t i = 0; i < m_config.workers; ++i) m_threads.emplace_back([this] { Work(); });
 }
@@ -134,6 +141,7 @@ OpenVerifyLocateService::~OpenVerifyLocateService() {
     m_wake.notify_all();
     m_settled.notify_all();
     for (auto& thread : m_threads) thread.join();
+    m_closing = true;
     m_prober.reset();  // late answers still use the locator
 }
 
@@ -148,7 +156,31 @@ void OpenVerifyLocateService::SetSites(std::vector<OpenVerifySite> sites) {
         }
     }
     m_locator->SetSites(std::move(sites));
-    m_metrics.SetLocateSites(m_locator->ActiveSites(false), m_locator->ActiveSites(true));
+    UpdateSites();
+}
+
+void OpenVerifyLocateService::UpdateSites() {
+    std::lock_guard<std::mutex> lock(m_sites_mutex);
+    std::vector<OpenVerifyMetrics::LocateSiteState> states;
+    for (auto& site : m_locator->SiteStates()) states.push_back({std::move(site.rse), site.davs, site.left_out});
+    m_metrics.SetLocateSites(std::move(states));
+}
+
+void OpenVerifyLocateService::RecordAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer,
+                                           bool changed) {
+    using Result = OpenVerifyMetrics::LocateAnswer;
+    // The site did not fail to answer. The prober ended the stat.
+    if (m_closing && answer == OpenVerifyStatAnswer::Unknown) return;
+    m_metrics.RecordLocateAnswer(rse, davs,
+                                 answer == OpenVerifyStatAnswer::Absent    ? Result::Absent
+                                 : answer == OpenVerifyStatAnswer::Refused ? Result::Refused
+                                 : answer == OpenVerifyStatAnswer::Unknown ? Result::NoAnswer
+                                                                           : Result::Found);
+    if (changed) UpdateSites();
+}
+
+void OpenVerifyLocateService::UpdateQueue() {
+    m_metrics.SetLocateQueue(m_queue.size() + m_search_queue.size(), m_parked_count, m_running, m_config.workers);
 }
 
 bool OpenVerifyLocateService::Covers(const std::string& lfn) const {
@@ -161,13 +193,13 @@ OpenVerifyLocateService::Answer OpenVerifyLocateService::Find(
     std::chrono::steady_clock::time_point deadline) {
     using State = Answer::State;
     OpenVerifyLocateRequest request{lfn, davs, m_locator->SitesWith(lfn, davs, rejected), false, {}};
+    // Only requests with the same rejected sites share a search.
+    std::string key = (davs ? "davs " : "root ") + lfn;
+    for (const auto& rse : request.exclude) key += " -" + rse;
     if (const auto cached = m_locator->Cached(request)) {
         RecordStats(davs, *cached, 0);
         return {State::Done, *cached, nullptr};
     }
-    // Only requests with the same rejected sites share a search.
-    std::string key = (davs ? "davs " : "root ") + lfn;
-    for (const auto& rse : request.exclude) key += " -" + rse;
 
     Lock lock(m_mutex);
     if (m_stop) return {};
@@ -184,6 +216,7 @@ OpenVerifyLocateService::Answer OpenVerifyLocateService::Find(
         slot->request = std::move(request);
         slot->start = std::chrono::steady_clock::now();
         m_search_queue.push_back(slot);
+        UpdateQueue();
         m_wake.notify_all();
     }
     const auto search = slot;
@@ -199,14 +232,16 @@ void OpenVerifyLocateService::Compare(const Answer& answer, const std::string& l
                                       const std::string& cmsd_host, const std::string& data_server) {
     Job job{lfn, davs, rucio, CmsdAnswer(outcome), cmsd_host, data_server};
     auto result = answer.location;
+    bool dropped = answer.state == Answer::State::Busy;
     if (answer.search) {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto& waiting = answer.search->comparisons;
         if (!answer.search->done && waiting.size() < kMaxComparisons) waiting.push_back(std::move(job));
         if (!answer.search->done) return;
         result = answer.search->result;
+        dropped = answer.search->dropped;
     }
-    RecordComparison(job, result);
+    RecordComparison(job, result, dropped);
 }
 
 void OpenVerifyLocateService::Settle(const std::shared_ptr<Search>& search, const OpenVerifyLocation* result) {
@@ -221,7 +256,7 @@ void OpenVerifyLocateService::Settle(const std::shared_ptr<Search>& search, cons
         m_searches.erase(search->key);
     }
     m_settled.notify_all();
-    for (const auto& job : comparisons) RecordComparison(job, search->result);
+    for (const auto& job : comparisons) RecordComparison(job, search->result, !result);
 }
 
 std::string OpenVerifyLocateService::DirectoryKey(const Search& search) {
@@ -285,6 +320,7 @@ void OpenVerifyLocateService::Submit(const std::string& lfn, bool davs, OpenVeri
         if (m_stop) return;
         if (m_queue.size() < m_config.max_queue) {
             m_queue.push_back({lfn, davs, rucio, CmsdAnswer(outcome), cmsd_host, data_server});
+            UpdateQueue();
             m_wake.notify_all();
             return;
         }
@@ -307,18 +343,22 @@ void OpenVerifyLocateService::Work() {
             const auto search = std::move(m_search_queue.front());
             m_search_queue.pop_front();
             ++m_running;
+            UpdateQueue();
             RunSearch(search, lock);
             --m_running;
+            UpdateQueue();
             m_idle.notify_all();
             continue;
         }
         const Job job = std::move(m_queue.front());
         m_queue.pop_front();
         ++m_running;
+        UpdateQueue();
         lock.unlock();
         Run(job);
         lock.lock();
         --m_running;
+        UpdateQueue();
         m_idle.notify_all();
     }
 }
@@ -341,10 +381,12 @@ void OpenVerifyLocateService::RecordStats(bool davs, const OpenVerifyLocation& r
     sample.directory_broadcasts = result.directory_broadcasts;
     sample.seconds = seconds;
     m_metrics.RecordLocate(sample);
-    m_metrics.SetLocateSites(m_locator->ActiveSites(false), m_locator->ActiveSites(true));
 }
 
-void OpenVerifyLocateService::RecordComparison(const Job& job, const OpenVerifyLocation& result) {
+void OpenVerifyLocateService::RecordComparison(const Job& job, const OpenVerifyLocation& result, bool dropped) {
+    // The client that starts a slow search is told to come back and is not recorded then. So the search belongs to
+    // the first request that is recorded with its result.
+    const bool cached = !dropped && (!result.counted || result.counted->exchange(true));
     const bool found = result.status == OpenVerifyLocation::Status::Found;
     // A redirector does not say which site has the file.
     const char* site = "unknown";
@@ -354,7 +396,7 @@ void OpenVerifyLocateService::RecordComparison(const Job& job, const OpenVerifyL
                                        server_port);
         m_metrics.RecordLocateSite(site);
     }
-    m_metrics.RecordLocateComparison(job.davs, job.rucio, job.lfn, job.cmsd, static_cast<int>(result.status));
+    m_metrics.RecordLocateComparison(job.davs, job.rucio, job.lfn, job.cmsd, static_cast<int>(result.status), cached);
 
     const bool only_cmsd = job.cmsd == OpenVerifyCmsdAnswer::Found && !found;
     const bool only_locator = job.cmsd == OpenVerifyCmsdAnswer::Missing && found;

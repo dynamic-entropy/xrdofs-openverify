@@ -262,6 +262,9 @@ void Test_SilentSites() {
     Expect(f.last.status == Status::Unknown, "no answer is not a no");
     Expect(f.locator.ActiveSites(false) == 3 && f.locator.ActiveSites(true) == 4, "D is left out for root only");
     Expect(f.Count("/store/user/u/d/2") == 6 && f.last.status == Status::Absent, "D is not asked again");
+    size_t left_out = 0;
+    for (const auto& site : f.locator.SiteStates()) left_out += site.left_out && site.rse == "D" && !site.davs;
+    Expect(f.locator.SiteStates().size() == 8 && left_out == 1, "the state of each site and protocol");
 
     config.retry_site = std::chrono::seconds(0);
     Fixture g(config);
@@ -562,6 +565,19 @@ void Test_ALateNoCounts() {
     prober.reset();
 }
 
+// The metrics count one request per search as not cached.
+void Test_EachSearchHasItsOwnFlag() {
+    Fixture f;
+    f.prober.content["B"] = {"/store/user/u/d/1"};
+    const OpenVerifyLocateRequest request{"/store/user/u/d/1", false, {}, true, {}};
+    const auto first = f.locator.Locate(request);
+    const auto cached = f.locator.Cached(request);
+    Expect(first && first->counted && cached && cached->counted == first->counted, "shared with the cache");
+    f.locator.Forget("/store/user/u/d/1", false);
+    const auto second = f.locator.Locate(request);
+    Expect(second && second->stats && second->counted && second->counted != first->counted, "new for a new search");
+}
+
 void Test_NoSites() {
     Fixture f;
     f.locator.SetSites({});
@@ -650,6 +666,16 @@ void Test_Shadow(const std::string& dir) {
     has("broadcasts_total{protocol=\"root\",target=\"directory\"} 1");
     has("sites{protocol=\"root\"} 2");
     has("dropped_total 0");
+    has("requests_total{protocol=\"root\",reason=\"skipped\",namespace=\"/store/"
+        "user\",cached=\"no\",locator=\"found\"} 2");
+    has("requests_total{protocol=\"root\",reason=\"empty\",namespace=\"/store/user\",cached=\"no\",locator=\"found\"} "
+        "1");
+    has("requests_total{protocol=\"root\",reason=\"skipped\",namespace=\"/store/"
+        "user\",cached=\"no\",locator=\"absent\"} 1");
+    has("requests_total{protocol=\"davs\",reason=\"skipped\",namespace=\"/store/"
+        "user\",cached=\"no\",locator=\"found\"} 1");
+    has("site_answers_total{protocol=\"davs\",rse=\"A.one.example\",result=\"found\"} 1");
+    has("workers 1");
 
     const auto path = dir + "/audit.jsonl.locate.jsonl";
     const auto records = ReadFile(path);
@@ -686,7 +712,7 @@ void Test_ShadowStopsWithAFullQueue() {
 }
 
 // The lookup gives up, and its stats end only when the prober is destroyed.
-void Test_ShadowStopsWithPendingStats() {
+void Test_ShadowStopsWithPendingStats(const std::string& dir) {
     XrdSysLogger logger;
     XrdSysError log(&logger, "test");
     OpenVerifyMetrics metrics;
@@ -694,10 +720,16 @@ void Test_ShadowStopsWithPendingStats() {
     config.prefixes = {"/store/user"};
     config.workers = 1;
     config.timeout_seconds = 0;
-    OpenVerifyLocateService shadow(log, metrics, nullptr, std::make_unique<LateProber>(), config);
-    shadow.SetSites({Site("B"), Site("C")});
-    shadow.Submit("/store/user/u/d/1", false, OpenVerifyRucioLookupResult::Skipped, "stall", "", "");
-    shadow.Drain();
+    {
+        OpenVerifyLocateService shadow(log, metrics, nullptr, std::make_unique<LateProber>(), config);
+        shadow.SetSites({Site("B"), Site("C")});
+        shadow.Submit("/store/user/u/d/1", false, OpenVerifyRucioLookupResult::Skipped, "stall", "", "");
+        shadow.Drain();
+    }
+    metrics.FlushNow();
+    const auto prom = ReadFile(dir + "/metrics.prom");
+    Expect(prom.find("locator_site_left_out{") != std::string::npos && prom.find("no_answer") == std::string::npos,
+           "the end of the prober is not a failure of the sites");
 }
 
 void Test_ShadowIsOffByDefault() {
@@ -770,12 +802,13 @@ int main() {
     Test_ASkippedSiteStaysACandidate();
     Test_ALateSiteIsNotARedirector();
     Test_ALateNoCounts();
+    Test_EachSearchHasItsOwnFlag();
     Test_NoSites();
     Test_ConcurrentRequestsShareTheBroadcast();
     Test_RedirectorFilesDoNotQueueUp();
     Test_Shadow(base);
     Test_ShadowStopsWithAFullQueue();
-    Test_ShadowStopsWithPendingStats();
+    Test_ShadowStopsWithPendingStats(base);
     Test_ShadowIsOffByDefault();
     Test_ProbersReportUnreachableSites();
     std::filesystem::remove_all(base);

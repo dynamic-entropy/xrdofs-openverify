@@ -351,6 +351,72 @@ void Test_CmsdIsLast() {
     ExpectOpen(d.Open("/store/user/nowhere/1.root"), "error " + std::to_string(ENOENT), "nobody has the file");
 }
 
+// Per site: what it answered, and whether it is left out.
+void Test_SiteMetrics() {
+    Daemon d;
+    const auto left_out = [&](const std::string& site, const std::string& value) {
+        return HasMetric(d, "locator_site_left_out{protocol=\"root\",rse=\"" + site + "\"}" + value,
+                         value.empty() ? "" : "\n");
+    };
+    const auto answers = [&](const std::string& site, const std::string& result, const char* end = "\n") {
+        return HasMetric(d, "locator_site_answers_total{protocol=\"root\",rse=\"" + site + "\",result=\"" + result,
+                         end);
+    };
+    Expect(left_out("a", " 0") && left_out("b", " 0"), "0 before the first search");
+    Expect(!HasMetric(d, "locator_site_left_out{protocol=\"root\",rse=\"aaa\"", "") &&
+               HasMetric(d, "locator_site_left_out{protocol=\"davs\",rse=\"aaa\"} 0"),
+           "only for protocols with an endpoint");
+    Expect(!HasMetric(d, "locator_site_answers_total{", ""), "no series without answers");
+
+    d.sites.Add("b", "/store/user/u/d/1.root");
+    d.Check("b", 1094, "/store/user/u/d/1.root", true);
+    d.Open("/store/user/u/d/1.root");
+    d.locate->Drain();
+    Expect(answers("b", "found\"} 1") && answers("a", "absent\"} 1") && !answers("a", "found", ""), "answers by site");
+
+    d.sites.down = true;
+    for (int i = 0; i < 3; ++i) d.Open("/store/user/v/d" + std::to_string(i) + "/1.root");  // file and directory
+    d.locate->Drain();
+    // While all sites are left out, they are asked again.
+    Expect(answers("a", "no_answer\"} 6") && left_out("a", " 1"), "left out after 5 failures, also if still asked");
+    d.sites.down = false;
+    d.Open("/store/user/w/d/1.root");
+    d.locate->Drain();
+    Expect(answers("a", "absent\"} 3") && left_out("a", " 0"), "used again after an answer");
+
+    d.locate->SetSites({Site("a")});
+    Expect(left_out("a", " 0") && !left_out("b", ""), "a site that Rucio no longer lists disappears");
+    Expect(HasMetric(d, "locator_sites{protocol=\"root\"} 1"), "also from the number of sites");
+}
+
+// One request of each search counts as not cached, also if the first client was only told to come back.
+void Test_CachedRequests() {
+    auto config = LiveConfig();
+    config.client_wait = Milliseconds(50);
+    Daemon d(config);
+    const std::string lfn = "/store/user/u/d/1.root";
+    d.sites.Add("a", lfn);
+    d.Check("a", 1094, lfn, true);
+    const auto requests = [&](const std::string& cached, const std::string& status, const std::string& value) {
+        return HasMetric(
+            d,
+            "locator_requests_total{protocol=\"root\",reason=\"empty\",namespace=\"/store/user\",cached=\"" + cached +
+                "\",locator=\"" + status + "\"}" + value,
+            value.empty() ? "" : "\n");
+    };
+    d.sites.hold = true;
+    ExpectOpen(d.Open(lfn), "wait", "the search is slow");
+    Expect(!HasMetric(d, "locator_requests_total{", ""), "this request is not counted yet");
+    d.sites.Release();
+    d.locate->Drain();
+    ExpectOpen(d.Open(lfn), "root://a.example:1094/" + lfn, "the client comes back");
+    Expect(requests("no", "found", " 1") && !requests("yes", "found", ""), "it needed a search");
+    d.Open(lfn);
+    d.Open(lfn);
+    Expect(requests("no", "found", " 1") && requests("yes", "found", " 2"), "the next ones did not");
+    Expect(HasMetric(d, "locator_lookups_total{protocol=\"root\",cmsd=\"not_asked\",locator=\"found\"} 3"), "same sum");
+}
+
 void Test_MetricsStayWithoutSites() {
     Daemon d;
     Expect(HasMetric(d, "locator_sites{protocol=\"root\"} 5"), "exported before the first search");
@@ -540,8 +606,18 @@ void Test_FullQueue() {
     ExpectOpen(d.Open("/store/user/u/d1/1.root"), "wait", "running");
     Expect(Soon([&] { return d.sites.Asked("a") == 1; }), "the worker is busy");
     ExpectOpen(d.Open("/store/user/u/d2/1.root"), "wait", "queued");
+    Expect(HasMetric(d, "locator_queue_length 1") && HasMetric(d, "locator_workers_busy 1") &&
+               HasMetric(d, "locator_workers 1") && HasMetric(d, "locator_parked 0"),
+           "the metrics of the queue");
     ExpectOpen(d.Open("/store/user/u/d3/1.root"), "cmsd.example:1094", "cmsd at once if the queue is full");
     ExpectOpen(d.Open("/store/user/u/d3/1.root", true), "error " + std::to_string(ETIMEDOUT), "an error for HTTP");
+    Expect(HasMetric(d,
+                     "locator_requests_total{protocol=\"root\",reason=\"empty\",namespace=\"/store/user\","
+                     "cached=\"no\",locator=\"unknown\"} 1"),
+           "a dropped lookup is not cached");
+    d.sites.Release();
+    d.locate->Drain();
+    Expect(HasMetric(d, "locator_queue_length 0") && HasMetric(d, "locator_workers_busy 0"), "idle again");
 }
 
 void Test_ParkedSearchesFillTheQueue() {
@@ -580,6 +656,11 @@ void Test_ComparisonsOfASlowSearchAreLimited() {
     d.locate->Drain();
     Expect(HasMetric(d, "locator_lookups_total{protocol=\"root\",cmsd=\"found\",locator=\"absent\"} 100"),
            "100 of them are compared");
+    const std::string labels =
+        "locator_requests_total{protocol=\"root\",reason=\"empty\",namespace=\"/store/user\",cached=";
+    Expect(HasMetric(d, labels + "\"no\",locator=\"absent\"} 1") &&
+               HasMetric(d, labels + "\"yes\",locator=\"absent\"} 99"),
+           "one of them started the search");
 }
 
 // Files of a new directory wait for the first search there without a worker each.
@@ -600,6 +681,9 @@ void Test_OneDirectoryDoesNotBlockTheWorkers() {
     ExpectOpen(d.Open("/store/user/v/d/1"), "wait", "nor for another directory");
     Expect(Soon([&] { return d.sites.Asked("b") == 2; }), "which has a worker");
     Expect(d.sites.Asked("a") == 2, "one search for each directory");
+    Expect(Soon([&] { return HasMetric(d, "locator_parked 3") && HasMetric(d, "locator_workers_busy 2"); }) &&
+               HasMetric(d, "locator_queue_length 0"),
+           "the others are parked, not queued");
     d.sites.Release();
     d.locate->Drain();
     for (int i = 1; i <= 4; ++i) {
@@ -666,6 +750,8 @@ int main() {
     Test_RucioFirst();
     Test_LocatorBeforeCmsd();
     Test_CmsdIsLast();
+    Test_SiteMetrics();
+    Test_CachedRequests();
     Test_MetricsStayWithoutSites();
     Test_AnotherSiteThanRucio();
     Test_FailedCopies();

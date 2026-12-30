@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -120,7 +121,11 @@ class OpenVerifyLocateService {
     void RunSearch(const std::shared_ptr<Search>& search, Lock& lock);
     void Settle(const std::shared_ptr<Search>& search, const OpenVerifyLocation* result);
     void RecordStats(bool davs, const OpenVerifyLocation& result, double seconds);
-    void RecordComparison(const Job& job, const OpenVerifyLocation& result);
+    void RecordComparison(const Job& job, const OpenVerifyLocation& result, bool dropped = false);
+    void RecordAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer, bool changed);
+    void UpdateSites();
+    // The caller holds m_mutex.
+    void UpdateQueue();
     static std::string DirectoryKey(const Search& search);
     void RefreshLoop();
     // Returns the time until the next refresh.
@@ -131,6 +136,8 @@ class OpenVerifyLocateService {
     OpenVerifyMetrics& m_metrics;
     OpenVerifyRucio* m_rucio;
     const Config m_config;
+    std::atomic<bool> m_closing{false};  // the prober is being destroyed
+    std::mutex m_sites_mutex;            // keeps the updates of the site metrics in order
     std::unique_ptr<OpenVerifyStatProber> m_prober;
     std::unique_ptr<OpenVerifyLocator> m_locator;
 

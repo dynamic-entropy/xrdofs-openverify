@@ -103,10 +103,25 @@ std::pair<size_t, size_t> OpenVerifyLocator::CountSites(bool davs) const {
     for (const auto& site : *m_sites) {
         if (!site.Protocol(davs)) continue;
         ++total;
-        const auto it = m_health.find(Keyed(davs, site.rse));
-        active += it == m_health.end() || it->second.unknown < m_config.max_unknown;
+        active += !LeftOut(site.rse, davs);
     }
     return {active, total};
+}
+
+bool OpenVerifyLocator::LeftOut(const std::string& rse, bool davs) const {
+    const auto it = m_health.find(Keyed(davs, rse));
+    return it != m_health.end() && it->second.unknown >= m_config.max_unknown;
+}
+
+std::vector<OpenVerifyLocator::SiteState> OpenVerifyLocator::SiteStates() const {
+    std::vector<SiteState> out;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& site : *m_sites) {
+        for (const bool davs : {false, true}) {
+            if (site.Protocol(davs)) out.push_back({site.rse, davs, LeftOut(site.rse, davs)});
+        }
+    }
+    return out;
 }
 
 size_t OpenVerifyLocator::ActiveSites(bool davs) const {
@@ -136,14 +151,17 @@ OpenVerifyLocator::Use OpenVerifyLocator::HowToUse(const std::string& rse, bool 
     return Use::Retry;
 }
 
-void OpenVerifyLocator::NoteAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer) {
+bool OpenVerifyLocator::NoteAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (answer != OpenVerifyStatAnswer::Unknown) {
+        const bool changed = LeftOut(rse, davs);
         m_health.erase(Keyed(davs, rse));
-        return;
+        return changed;
     }
     auto& health = m_health[Keyed(davs, rse)];
-    if (++health.unknown == m_config.max_unknown) health.retry_at = Clock::now() + m_config.retry_site;
+    if (++health.unknown != m_config.max_unknown) return false;
+    health.retry_at = Clock::now() + m_config.retry_site;
+    return true;
 }
 
 size_t OpenVerifyLocator::Ask(const std::shared_ptr<Wave>& wave, const Sites& sites, const std::string& path, bool davs,
@@ -187,7 +205,8 @@ size_t OpenVerifyLocator::Ask(const std::shared_ptr<Wave>& wave, const Sites& si
         const bool redirector = !davs && site->root_is_redirector;
         // Can be called after the search has ended. The owner destroys the prober before the locator.
         m_prober.Stat(pfn, davs, [this, wave, davs, redirector, retry, rse = site->rse](OpenVerifyStatAnswer answer) {
-            if (!redirector) NoteAnswer(rse, davs, answer);
+            const bool changed = !redirector && NoteAnswer(rse, davs, answer);
+            if (m_config.on_answer) m_config.on_answer(rse, davs, answer, changed);
             std::lock_guard<std::mutex> lock(wave->mutex);
             if (!retry) {
                 --wave->pending;
@@ -267,6 +286,7 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
             return wanted(site) && !Contains(request.exclude, site.rse);
         });
         result.stats += sent;
+        if (sent && !result.counted) result.counted = std::make_shared<std::atomic<bool>>(false);
         return sent;
     };
     auto redirector = [&](const OpenVerifySite& site) { return !davs && site.root_is_redirector; };

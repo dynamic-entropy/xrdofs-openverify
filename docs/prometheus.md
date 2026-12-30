@@ -264,6 +264,12 @@ All names start with `xrootd_openverify_locator`.
 | `_seconds` | `source` | Time of a lookup that sent stats. |
 | `_dropped_total` | | Lookups dropped because the queue was full or, in live mode, because no worker was free for 10 seconds. |
 | `_sites` | `protocol` | Sites that can be asked. A site that fails to answer 5 times in a row is left out until it answers again. It is tested once a minute. |
+| `_requests_total` | `protocol`, `reason`, `namespace`, `cached`, `locator` | The same requests as `_lookups_total`, by the reason that Rucio did not settle them and by path (0.6.1+). `cached="no"` is the first counted request of a search that sent stats, and every dropped lookup. `cached="yes"` is a request that used the result of such a search or needed no stat. In live mode a client that is told to come back is not counted, so the request that gets the result has `cached="no"`. Series appear after the first request. |
+| `_site_answers_total` | `protocol`, `rse`, `result` | Answers of each site to stats (0.6.1+): `found` (the file or directory exists), `absent`, `refused` (HTTP 401 or 403, "not authorized" from XRootD) or `no_answer` (a timeout or another error). Includes redirectors and the tests of sites that are left out. Series appear after the first answer. |
+| `_site_left_out` | `protocol`, `rse` | 1 if the site failed to answer 5 times in a row, else 0 (0.6.1+). One series for each site with an endpoint for the protocol. It stays 1 while the site is asked only because more than half of the sites are left out. |
+| `_queue_length` | | Lookups that wait for a worker (0.6.1+). |
+| `_parked` | | Lookups that wait for another search in the same directory, without a worker (0.6.1+). Live mode only. |
+| `_workers_busy`, `_workers` | | Workers that run a lookup, and all of them (0.6.1+). A lookup in shadow mode that waits for another one in its directory keeps its worker busy. |
 
 ```promql
 # Share of the files found by cmsd that the locator finds too
@@ -276,6 +282,13 @@ sum(rate(xrootd_openverify_locator_stats_total[1h]))
 
 # Files that still need cmsd
 sum by (namespace, reason) (rate(xrootd_openverify_locator_missed_total[1h]))
+
+# Sites that keep missing files "unknown", because they do not say no (0.6.1+)
+topk(10, sum by (protocol, rse, result) (rate(xrootd_openverify_locator_site_answers_total{result=~"no_answer|refused"}[1h])))
+
+# Share of requests that needed a new search (0.6.1+)
+sum(rate(xrootd_openverify_locator_requests_total{cached="no"}[1h]))
+  / sum(rate(xrootd_openverify_locator_requests_total[1h]))
 ```
 
 In live mode the locator is also a source and a route of its own:

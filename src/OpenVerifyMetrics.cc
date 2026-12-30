@@ -716,6 +716,27 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                 }
             }
         }
+        name = "xrootd_openverify_locator_requests_total";
+        counter(name,
+                "The requests of locator_lookups_total. cached=no if the request needed a new search. "
+                "Series appear after the first request.");
+        for (int d = 0; d < 2; ++d) {
+            for (size_t c = 0; c < std::size(kFallbackReasons); ++c) {
+                for (size_t n = 0; n < std::size(kNamespaces); ++n) {
+                    for (int h = 0; h < 2; ++h) {
+                        for (size_t r = 0; r < std::size(kLocateStatus); ++r) {
+                            const auto count = m_locate_requests[d][c][n][h][r].load(std::memory_order_relaxed);
+                            if (!count) continue;
+                            sample(name,
+                                   protocol(d) + "," + label("reason", kFallbackReasons[c]) + "," +
+                                       label("namespace", kNamespaces[n]) + "," + label("cached", h ? "yes" : "no") +
+                                       "," + label("locator", kLocateStatus[r]),
+                                   count);
+                        }
+                    }
+                }
+            }
+        }
         name = "xrootd_openverify_locator_via_total";
         counter(name, "Lookups by the step that settled them.");
         for (int d = 0; d < 2; ++d) {
@@ -751,8 +772,36 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
              << m_locate_dropped.load(std::memory_order_relaxed) << "\n";
         name = "xrootd_openverify_locator_sites";
         counter(name, "Sites that the locator can ask. Sites without recent answers are left out.", "gauge");
+        std::lock_guard<std::mutex> lock(m_locate_mtx);
         for (int d = 0; d < 2; ++d) {
-            sample(name, protocol(d), m_locate_sites[d].load(std::memory_order_relaxed));
+            sample(name, protocol(d),
+                   std::count_if(m_locate_sites.begin(), m_locate_sites.end(),
+                                 [&](const auto& site) { return site.davs == d && !site.left_out; }));
+        }
+        const auto rse = [&](const std::string& value) { return label("rse", EscapeLabelValue(value).c_str()); };
+        name = "xrootd_openverify_locator_site_left_out";
+        counter(name, "1 if the site failed to answer too often and is left out, else 0.", "gauge");
+        for (const auto& site : m_locate_sites) {
+            sample(name, protocol(site.davs) + "," + rse(site.rse), site.left_out);
+        }
+        name = "xrootd_openverify_locator_site_answers_total";
+        counter(name, "Answers of the sites to stats. Series appear after the first answer.");
+        for (const auto& [site, counts] : m_locate_site_answers) {
+            for (size_t r = 0; r < counts.size(); ++r) {
+                if (!counts[r]) continue;
+                sample(name, protocol(site.first) + "," + rse(site.second) + "," + label("result", kSiteAnswers[r]),
+                       counts[r]);
+            }
+        }
+        static constexpr const char* kQueue[][2] = {
+            {"xrootd_openverify_locator_queue_length", "Lookups that wait for a worker."},
+            {"xrootd_openverify_locator_parked", "Lookups that wait for another search in the same directory."},
+            {"xrootd_openverify_locator_workers_busy", "Workers that run a lookup."},
+            {"xrootd_openverify_locator_workers", "Lookups that can run at once."}};
+        for (size_t i = 0; i < std::size(kQueue); ++i) {
+            counter(kQueue[i][0], kQueue[i][1], "gauge");
+            body << kQueue[i][0] << (m_instance_label.empty() ? "" : "{xrootd_instance=\"" + m_instance_label + "\"}")
+                 << " " << m_locate_queue[i].load(std::memory_order_relaxed) << "\n";
         }
     }
 
@@ -1345,9 +1394,12 @@ void OpenVerifyMetrics::RecordLocate(const LocateSample& sample) {
 }
 
 void OpenVerifyMetrics::RecordLocateComparison(bool davs, OpenVerifyRucioLookupResult rucio, const std::string& lfn,
-                                               OpenVerifyCmsdAnswer cmsd, int status) {
+                                               OpenVerifyCmsdAnswer cmsd, int status, bool cached) {
     m_locate_answers[davs][static_cast<size_t>(cmsd)][status].fetch_add(1, std::memory_order_relaxed);
     const auto reason = static_cast<size_t>(rucio);
+    if (reason < std::size(kFallbackReasons)) {
+        m_locate_requests[davs][reason][NamespaceIndex(lfn)][cached][status].fetch_add(1, std::memory_order_relaxed);
+    }
     const bool found = std::strcmp(kLocateStatus[status], "found") == 0;
     if (cmsd == OpenVerifyCmsdAnswer::Found && !found && reason < std::size(kFallbackReasons)) {
         m_locate_missed[davs][reason][NamespaceIndex(lfn)][status].fetch_add(1, std::memory_order_relaxed);
@@ -1367,9 +1419,27 @@ void OpenVerifyMetrics::RecordLocateDropped() {
     NoteUpdate();
 }
 
-void OpenVerifyMetrics::SetLocateSites(size_t root, size_t davs) {
-    m_locate_sites[0].store(root, std::memory_order_relaxed);
-    m_locate_sites[1].store(davs, std::memory_order_relaxed);
+void OpenVerifyMetrics::RecordLocateAnswer(const std::string& rse, bool davs, LocateAnswer answer) {
+    {
+        std::lock_guard<std::mutex> lock(m_locate_mtx);
+        ++m_locate_site_answers[{davs, rse}][static_cast<size_t>(answer)];
+    }
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::SetLocateQueue(size_t queued, size_t parked, size_t busy, size_t workers) {
+    const size_t values[] = {queued, parked, busy, workers};
+    for (size_t i = 0; i < std::size(values); ++i) m_locate_queue[i].store(values[i], std::memory_order_relaxed);
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::SetLocateSites(std::vector<LocateSiteState> sites) {
+    std::sort(sites.begin(), sites.end(),
+              [](const auto& a, const auto& b) { return std::tie(a.davs, a.rse) < std::tie(b.davs, b.rse); });
+    {
+        std::lock_guard<std::mutex> lock(m_locate_mtx);
+        m_locate_sites = std::move(sites);
+    }
     m_locate_on.store(true, std::memory_order_relaxed);
     NoteUpdate();
 }
