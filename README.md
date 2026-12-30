@@ -263,6 +263,48 @@ A session may belong to a proxy, and reconnects may change the session.
 Only client or storage logs can establish a particular read failure.
 The trace captures routing decisions and leaves retry policy unchanged.
 
+## Locating files without cmsd (shadow mode)
+
+Most files in `/store/user`, `/store/group` and `/store/unmerged` are not in Rucio, so only cmsd can
+locate them today. The locator does the same without cmsd. It is not used for clients yet: in shadow
+mode it runs in the background after each such open, and its result is compared with that of cmsd.
+
+```bash
+XRD_OPENVERIFY_LOCATE=shadow
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `XRD_OPENVERIFY_LOCATE` | off | `shadow` enables the background lookups. Needs `XRD_OPENVERIFY_RUCIO=1`. |
+| `XRD_OPENVERIFY_LOCATE_PREFIX` | `/store/user,/store/group,/store/unmerged` | Paths to look for. |
+| `XRD_OPENVERIFY_LOCATE_WORKERS` | `8` | Lookups at once. If 1000 more are waiting, new ones are dropped. |
+| `XRD_OPENVERIFY_LOCATE_TIMEOUT` | `10` | Seconds to wait for the answer of a site. |
+| `XRD_OPENVERIFY_LOCATE_REDIRECTORS` | `xrootd-cms.infn.it` | Root endpoints in Rucio that are redirectors. They are asked last. |
+
+How it works:
+
+- Every hour it reads the disk RSEs and their WAN read endpoints from Rucio. It computes the PFNs itself.
+- It sends stats in the protocol of the client: XRootD stats for root, HEAD requests for HTTP. They use
+  `XRD_OPENVERIFY_CERT` and `XRD_OPENVERIFY_KEY`, or else `X509_USER_PROXY`, and never a client token. That
+  identity needs read access to the user areas of the sites.
+- It remembers the site of each file (30 minutes) and of each directory (1 day). The next file of a directory
+  needs one stat instead of one per site. The usual site of a user, group area or dataset is tried first for a
+  new directory.
+- A file that is not at the expected site is looked for at all sites. If no site has it, one stat of its
+  directory at every site tells where later files of that directory can be (5 minutes).
+- Redirectors never say that a file is missing. If only a redirector has the directory, the file is "unknown".
+- "Absent" needs a clear answer from every site that was asked. 403, timeouts and other errors are "unknown".
+  A site that gives no clear answer 5 times in a row is left out for 10 minutes. If that is
+  more than half of the sites, all are asked again, because the problem is then probably on this host.
+
+With `XRD_OPENVERIFY_AUDIT=1`, disagreements go to `<XRD_OPENVERIFY_AUDIT_PATH>.locate.jsonl`: files that only
+cmsd or only the locator found, and files found at different sites. `skipped_sites` lists the sites that were left
+out and could have a file that only cmsd found (`null` for a cached result). Like the audit log, it contains personal
+LFNs, is only readable by the service account, and needs its own rotation.
+
+The metrics are in [docs/prometheus.md](docs/prometheus.md#shadow-locator). Sites without a usable endpoint are in
+[docs/rse-endpoints-todo.md](docs/rse-endpoints-todo.md).
+
 ## Metrics (Prometheus)
 
 Counters and example queries are documented in

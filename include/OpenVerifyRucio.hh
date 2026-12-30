@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -104,6 +105,9 @@ class OpenVerifyRucio {
     // and Skipped (ignore-prefix) so the caller can fall back to cmsd.
     OpenVerifyRucioListResult ListReplicas(const std::string& lfn, const std::string& scheme,
                                            const std::string& client_ip);
+
+    // Body of an authenticated GET below the Rucio URL. Empty on any error.
+    std::optional<std::string> Get(const std::string& path);
 
     std::size_t ListCacheSize() const;
     bool ListCacheEnabled() const;

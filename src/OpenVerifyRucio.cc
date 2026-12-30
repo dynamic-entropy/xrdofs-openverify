@@ -682,6 +682,40 @@ OpenVerifyRucioListResult OpenVerifyRucio::ListReplicas(const std::string& lfn, 
     return result;
 }
 
+std::optional<std::string> OpenVerifyRucio::Get(const std::string& path) {
+    if (!m_enabled || !m_curl_pool) return std::nullopt;
+    for (const bool refresh : {false, true}) {
+        if (!EnsureAuthToken(refresh)) return std::nullopt;
+        std::string token;
+        {
+            std::lock_guard<std::mutex> lock(m_token_mtx);
+            token = m_token;
+        }
+        auto handle = m_curl_pool->Acquire();
+        CURL* curl = handle.get();
+        if (!curl) return std::nullopt;
+        const std::string url = m_rucio_url + path;
+        std::string response;
+        struct curl_slist* headers = curl_slist_append(nullptr, ("X-Rucio-Auth-Token: " + token).c_str());
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteToString);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, m_timeout_s);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, m_timeout_s);
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+        const CURLcode rc = curl_easy_perform(curl);
+        ObserveCurl(handle);
+        long http_code = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+        curl_slist_free_all(headers);
+        if (rc == CURLE_OK && http_code == 200) return response;
+        if (rc != CURLE_OK || http_code != 401) return std::nullopt;
+    }
+    return std::nullopt;
+}
+
 std::size_t OpenVerifyRucio::ListCacheSize() const {
     return (m_list_cache) ? m_list_cache->Size() : 0;
 }

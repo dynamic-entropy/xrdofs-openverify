@@ -48,6 +48,16 @@ class LocateFile final : public XrdSfsFile {
     int getCXinfo(char*, int&) override { return 0; }
 };
 
+// Finds every file and counts the stats.
+struct CountingProber : OpenVerifyStatProber {
+    explicit CountingProber(int& stats) : m_stats(stats) {}
+    void Stat(const std::string&, bool davs, Done done) override {
+        m_stats += davs;
+        done(OpenVerifyStatAnswer::Found);
+    }
+    int& m_stats;
+};
+
 int main(int argc, char** argv) {
     unsetenv("XRD_OPENVERIFY_RUCIO");
     unsetenv("XRD_OPENVERIFY_METRICS_PATH");
@@ -87,8 +97,20 @@ int main(int argc, char** argv) {
     OpenVerifyHostReliability sites;
     OpenVerifyRucio rucio(log);
     OpenVerifyStaticRedirect redirects;
+    int stats = 0;
+    OpenVerifyLocateShadow::Config shadow_config;
+    shadow_config.prefixes = {"/store/user"};
+    shadow_config.workers = 1;
+    OpenVerifyLocateShadow shadow(log, metrics, nullptr, std::make_unique<CountingProber>(stats), shadow_config);
+    OpenVerifySite site;
+    site.rse = "T2_XX_Site";
+    site.davs.emplace();
+    site.davs->scheme = "davs";
+    site.davs->host = "site.example";
+    site.davs->port = 2880;
+    shadow.SetSites({site});
     OpenVerifyFile file(std::make_unique<LocateFile>(), log, cache, metrics, flight, sites, rucio, false, false, "", "",
-                        {}, redirects);
+                        {}, redirects, http ? &shadow : nullptr);
     if (http) {
         // cmsd would redirect test.root and answer EIO for the others. HTTP must not reach it.
         XrdSecEntity client("https");
@@ -99,6 +121,9 @@ int main(int argc, char** argv) {
                         fails("/store/user/a.root", SFS_O_RDONLY, ENOENT) && fails("/", SFS_O_RDONLY, ENOENT) &&
                         fails("/store/data/new.root", SFS_O_CREAT, EROFS) &&
                         file.Locate("/store/user/a.root", &client, "") == SFS_ERROR;
+        // Only the open of the unregistered user file causes a background lookup.
+        shadow.Drain();
+        if (stats != 1) return 1;
         XrdSecEntity root("gsi");
         return ok && file.open("/stall", SFS_O_RDONLY, 0, &root, "") == 5 ? 0 : 1;
     }

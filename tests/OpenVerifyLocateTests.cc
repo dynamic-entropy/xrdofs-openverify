@@ -1,12 +1,22 @@
+#include <unistd.h>
+
 #include <atomic>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <thread>
 
+#include "OpenVerifyLocateShadow.hh"
 #include "OpenVerifyLocator.hh"
+#include "OpenVerifyRucio.hh"
 #include "OpenVerifySiteMap.hh"
 #include "OpenVerifyStatProbers.hh"
+#include "XrdSys/XrdSysError.hh"
+#include "XrdSys/XrdSysLogger.hh"
 
 namespace {
 
@@ -358,6 +368,114 @@ void Test_RedirectorFilesDoNotQueueUp() {
     Expect(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(800), "the searches run in parallel");
 }
 
+std::string ReadFile(const std::string& path) {
+    std::ifstream in(path);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+void Test_Shadow(const std::string& dir) {
+    XrdSysLogger logger;
+    XrdSysError log(&logger, "test");
+    OpenVerifyMetrics metrics;
+    auto prober = std::make_unique<FakeProber>();
+    auto* fake = prober.get();
+    fake->content["A.one.example"] = {"/store/user/u/d/1", "/store/user/u/d/2", "/store/user/u/d/3"};
+    OpenVerifyLocateShadow::Config config;
+    config.prefixes = {"/store/user"};
+    config.workers = 1;
+    OpenVerifyLocateShadow shadow(log, metrics, nullptr, std::move(prober), config);
+    shadow.SetSites({Site("A.one.example"), Site("B.two.example")});
+
+    using Rucio = OpenVerifyRucioLookupResult;
+    shadow.Submit("/store/data/f", false, Rucio::Empty, "cmsd_error", "", "");
+    shadow.Submit("/store/user/u/d/1", false, Rucio::Ok, "rucio_verified", "", "");
+    shadow.Submit("/store/user/u/d/1", false, Rucio::Disabled, "skip", "", "");
+    shadow.Drain();
+    Expect(fake->stats == 0, "registered files and other prefixes are ignored");
+
+    shadow.Submit("/store/user/u/d/1", false, Rucio::Skipped, "cmsd_verified", "r:1094", "A.one.example:1094");
+    shadow.Submit("/store/user/u/d/2", false, Rucio::Empty, "cmsd_error", "", "");
+    shadow.Submit("/store/user/u/d/3", false, Rucio::Skipped, "cmsd_verified", "r:1094", "x.three.test:1094");
+    shadow.Submit("/store/user/u/d/9", false, Rucio::Skipped, "cmsd_cache", "r:1094", "x.three.test:1094");
+    shadow.Submit("/store/user/u/d/1", true, Rucio::Skipped, "http_refused", "", "");
+    shadow.Drain();
+    metrics.FlushNow();
+    const auto prom = ReadFile(dir + "/metrics.prom");
+    const auto has = [&](const std::string& line) {
+        Expect(prom.find("\nxrootd_openverify_shadow_locate_" + line + "\n") != std::string::npos, "metric " + line);
+    };
+    has("total{protocol=\"root\",cmsd=\"found\",locator=\"found\"} 2");
+    has("total{protocol=\"root\",cmsd=\"found\",locator=\"absent\"} 1");
+    has("total{protocol=\"root\",cmsd=\"missing\",locator=\"found\"} 1");
+    has("total{protocol=\"davs\",cmsd=\"not_asked\",locator=\"found\"} 1");
+    has("site_total{result=\"overlap\"} 1");
+    has("site_total{result=\"catalog_disagree\"} 1");
+    has("broadcasts_total{protocol=\"root\",target=\"directory\"} 1");
+    has("sites{protocol=\"root\"} 2");
+    has("dropped_total 0");
+
+    const auto path = dir + "/audit.jsonl.locate.jsonl";
+    const auto records = ReadFile(path);
+    Expect(std::count(records.begin(), records.end(), '\n') == 3, "one record per disagreement");
+    Expect(records.find("\"locator\":\"absent\"") != std::string::npos, "record of a file that only cmsd found");
+    Expect(
+        std::filesystem::exists(path) && std::filesystem::status(path).permissions() ==
+                                             (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write),
+        "the log is private");
+}
+
+void Test_ShadowStopsWithAFullQueue() {
+    XrdSysLogger logger;
+    XrdSysError log(&logger, "test");
+    OpenVerifyMetrics metrics;
+    auto prober = std::make_unique<FakeProber>();
+    prober->delay = std::chrono::milliseconds(20);
+    OpenVerifyLocateShadow::Config config;
+    config.prefixes = {"/store/user"};
+    config.workers = 1;
+    config.max_queue = 2;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        OpenVerifyLocateShadow shadow(log, metrics, nullptr, std::move(prober), config);
+        shadow.SetSites({Site("A")});
+        for (int i = 0; i < 1000; ++i) {
+            shadow.Submit("/store/user/u/" + std::to_string(i) + "/f", false, OpenVerifyRucioLookupResult::Skipped,
+                          "stall", "", "");
+        }
+    }
+    Expect(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), "neither submit nor stop waits");
+}
+
+// The lookup gives up, and its stats end only when the prober is destroyed.
+void Test_ShadowStopsWithPendingStats() {
+    XrdSysLogger logger;
+    XrdSysError log(&logger, "test");
+    OpenVerifyMetrics metrics;
+    OpenVerifyLocateShadow::Config config;
+    config.prefixes = {"/store/user"};
+    config.workers = 1;
+    config.timeout_seconds = 0;
+    OpenVerifyLocateShadow shadow(log, metrics, nullptr, std::make_unique<LateProber>(), config);
+    shadow.SetSites({Site("B"), Site("C")});
+    shadow.Submit("/store/user/u/d/1", false, OpenVerifyRucioLookupResult::Skipped, "stall", "", "");
+    shadow.Drain();
+}
+
+void Test_ShadowIsOffByDefault() {
+    XrdSysLogger logger;
+    XrdSysError log(&logger, "test");
+    OpenVerifyMetrics metrics;
+    unsetenv("XRD_OPENVERIFY_LOCATE");
+    unsetenv("XRD_OPENVERIFY_RUCIO");
+    OpenVerifyRucio rucio(log);
+    Expect(!OpenVerifyLocateShadow::FromEnv(log, metrics, rucio, {}), "off by default");
+    setenv("XRD_OPENVERIFY_LOCATE", "shadow", 1);
+    Expect(!OpenVerifyLocateShadow::FromEnv(log, metrics, rucio, {}), "off without Rucio");
+    setenv("XRD_OPENVERIFY_LOCATE", "serve", 1);
+    Expect(!OpenVerifyLocateShadow::FromEnv(log, metrics, rucio, {}), "off for an unknown mode");
+    unsetenv("XRD_OPENVERIFY_LOCATE");
+}
+
 // Nothing listens on the port, so both probers must report "unknown", also when they are destroyed.
 void Test_ProbersReportUnreachableSites() {
     std::atomic<int> unknown{0}, other{0};
@@ -374,6 +492,14 @@ void Test_ProbersReportUnreachableSites() {
 }  // namespace
 
 int main() {
+    char dir[] = "/tmp/openverify-locate-XXXXXX";
+    if (!mkdtemp(dir)) return 1;
+    const std::string base(dir);
+    setenv("XRD_OPENVERIFY_METRICS_PATH", (base + "/metrics.prom").c_str(), 1);
+    setenv("XRD_OPENVERIFY_METRICS_INSTANCE", "", 1);
+    setenv("XRD_OPENVERIFY_AUDIT", "1", 1);
+    setenv("XRD_OPENVERIFY_AUDIT_PATH", (base + "/audit.jsonl").c_str(), 1);
+
     Test_Pfn();
     Test_SiteNames();
     Test_Paths();
@@ -390,7 +516,12 @@ int main() {
     Test_NoSites();
     Test_ConcurrentRequestsShareTheBroadcast();
     Test_RedirectorFilesDoNotQueueUp();
+    Test_Shadow(base);
+    Test_ShadowStopsWithAFullQueue();
+    Test_ShadowStopsWithPendingStats();
+    Test_ShadowIsOffByDefault();
     Test_ProbersReportUnreachableSites();
+    std::filesystem::remove_all(base);
     if (g_failures) {
         std::cerr << g_failures << " failure(s)\n";
         return 1;

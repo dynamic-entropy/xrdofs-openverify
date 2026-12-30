@@ -17,6 +17,9 @@ class XrdSecEntity;
 const char* OpenVerifyCompareServer(const std::unordered_set<std::string>& rucio_hosts, const std::string& host,
                                     int port);
 
+// Appends to XRD_OPENVERIFY_AUDIT_PATH plus `suffix`. False if the file is not private or not writable.
+bool OpenVerifyAppendAudit(const std::string& line, const char* suffix = "");
+
 // Per-open facts, independent of the lifetime of the candidate vector and redirect rewrites.
 struct OpenVerifyFallback {
     OpenVerifyRucioLookupResult status{OpenVerifyRucioLookupResult::Disabled};

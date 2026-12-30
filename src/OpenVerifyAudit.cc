@@ -24,19 +24,19 @@ bool Enabled(const char* key) {
     const char* value = std::getenv(key);
     return value && std::strcmp(value, "1") == 0;
 }
+}  // namespace
 
 // Open per recovery so rename-based rotation takes effect without a daemon restart.
 // Serialize writes, including short writes, and never wait for a FIFO reader.
-bool Append(const std::string& line, bool trace = false) {
+bool OpenVerifyAppendAudit(const std::string& line, const char* suffix) {
     static std::mutex mutex;
     std::lock_guard<std::mutex> guard(mutex);
     static const std::string audit_path = [] {
         const char* value = std::getenv("XRD_OPENVERIFY_AUDIT_PATH");
         return value ? value : "/var/log/xrootd/openverify-audit.jsonl";
     }();
-    static const std::string trace_path = audit_path + ".trace.jsonl";
-    const auto& path = trace ? trace_path : audit_path;
-    if (path.empty() || path.front() != '/') return false;
+    if (audit_path.empty() || audit_path.front() != '/') return false;
+    const std::string path = audit_path + suffix;
     int fd = ::open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd < 0) return false;
     struct stat st{};
@@ -52,6 +52,8 @@ bool Append(const std::string& line, bool trace = false) {
     }
     return close(fd) == 0 && ok;
 }
+
+namespace {
 
 // Client input is untrusted. Only retain bounded XRootD identifiers and known retry codes.
 std::string Identifier(const char* raw, bool session = false) {
@@ -279,7 +281,8 @@ void OpenVerifyFallback::Finish(OpenVerifyMetrics& metrics, XrdSysError& log, co
                                      {"failed_attempts", failed},
                                      {"negative_cache", negative_cache},
                                      {"quarantined", quarantined}};
-            ok = Append(record.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n", true);
+            ok = OpenVerifyAppendAudit(record.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n",
+                                       ".trace.jsonl");
         } catch (...) {
             // Trace failures must not suppress the recovery record.
         }
@@ -315,7 +318,7 @@ void OpenVerifyFallback::Finish(OpenVerifyMetrics& metrics, XrdSysError& log, co
                                 {"lookup_us", duration_cast<microseconds>(listed - started).count()},
                                 {"elapsed_us", elapsed_us}};
         if (status == Result::Empty) event["empty_cause"] = evidence.EmptyCauseLabel();
-        written = Append(event.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
+        written = OpenVerifyAppendAudit(event.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
     } catch (...) {
         // Audit failure must not change the redirect.
     }
