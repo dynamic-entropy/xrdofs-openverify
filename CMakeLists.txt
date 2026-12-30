@@ -8,7 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(GNUInstallDirs)
 
 find_package(XRootD CONFIG REQUIRED)
-find_package(CURL REQUIRED)
+find_package(CURL 7.68 REQUIRED)  # curl_multi_wakeup
 find_package(nlohmann_json 3.2.0 REQUIRED)
 find_path(MAXMINDDB_INCLUDE_DIR maxminddb.h REQUIRED)
 find_library(MAXMINDDB_LIBRARY maxminddb REQUIRED)
@@ -30,6 +30,9 @@ add_library(XrdOfsOpenVerify SHARED
     src/OpenVerifyGeo.cc
     src/OpenVerifyRucioListCache.cc
     src/OpenVerifyRucioCurlPool.cc
+    src/OpenVerifySiteMap.cc
+    src/OpenVerifyLocator.cc
+    src/OpenVerifyStatProbers.cc
 )
 
 target_include_directories(XrdOfsOpenVerify
@@ -237,6 +240,15 @@ target_include_directories(openverify_metrics_tests
 target_link_libraries(openverify_metrics_tests PRIVATE ${MAXMINDDB_LIBRARY})
 
 add_test(NAME openverify_metrics_tests COMMAND openverify_metrics_tests)
+
+add_executable(openverify_locate_tests tests/OpenVerifyLocateTests.cc)
+target_include_directories(openverify_locate_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(openverify_locate_tests PRIVATE XrdOfsOpenVerify XRootD::XrdUtils XRootD::XrdCl
+    nlohmann_json::nlohmann_json)
+add_test(NAME openverify_locate_tests COMMAND openverify_locate_tests)
+# XrdCl checks its timeouts only every 15 seconds by default.
+set_tests_properties(openverify_locate_tests PROPERTIES
+    ENVIRONMENT "XRD_TIMEOUTRESOLUTION=1;XRD_CONNECTIONRETRY=1;XRD_CONNECTIONWINDOW=1")
 
 add_executable(openverify_audit_tests tests/OpenVerifyAuditTests.cc)
 target_include_directories(openverify_audit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)

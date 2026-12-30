@@ -1,0 +1,169 @@
+#pragma once
+
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <functional>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "OpenVerifySiteMap.hh"
+
+enum class OpenVerifyStatAnswer { Found, Absent, Unknown };
+
+// Sends one stat without waiting. `done` runs once, on any thread, also when the prober is destroyed.
+class OpenVerifyStatProber {
+   public:
+    using Done = std::function<void(OpenVerifyStatAnswer)>;
+    virtual ~OpenVerifyStatProber() = default;
+    virtual void Stat(const std::string& pfn, bool davs, Done done) = 0;
+};
+
+// LRU map with an expiry per entry. Not thread-safe.
+template <typename Value>
+class OpenVerifyTtlLru {
+   public:
+    using Clock = std::chrono::steady_clock;
+    explicit OpenVerifyTtlLru(size_t max_entries) : m_max(max_entries) {}
+
+    Value* Get(const std::string& key, Clock::time_point now) {
+        const auto it = m_map.find(key);
+        if (it == m_map.end()) return nullptr;
+        if (it->second->expiry <= now) {
+            m_list.erase(it->second);
+            m_map.erase(it);
+            return nullptr;
+        }
+        m_list.splice(m_list.begin(), m_list, it->second);
+        return &it->second->value;
+    }
+
+    void Put(const std::string& key, Value value, Clock::time_point expiry) {
+        Erase(key);
+        m_list.push_front({key, std::move(value), expiry});
+        m_map[key] = m_list.begin();
+        if (m_map.size() > m_max) {
+            m_map.erase(m_list.back().key);
+            m_list.pop_back();
+        }
+    }
+
+    void Erase(const std::string& key) {
+        const auto it = m_map.find(key);
+        if (it == m_map.end()) return;
+        m_list.erase(it->second);
+        m_map.erase(it);
+    }
+
+    size_t Size() const { return m_map.size(); }
+
+   private:
+    struct Entry {
+        std::string key;
+        Value value;
+        Clock::time_point expiry;
+    };
+    size_t m_max;
+    std::list<Entry> m_list;  // front = most recently used
+    std::unordered_map<std::string, typename std::list<Entry>::iterator> m_map;
+};
+
+struct OpenVerifyLocatorConfig {
+    std::chrono::milliseconds head_start{300};  // for the likely sites, before the broadcast
+    std::chrono::milliseconds timeout{10000};   // for the answers to one lookup step
+    std::chrono::seconds found_ttl{1800};
+    std::chrono::seconds missing_ttl{30};
+    std::chrono::seconds directory_ttl{24 * 3600};
+    std::chrono::seconds missing_directory_ttl{300};
+    int max_unknown{5};  // consecutive stats without an answer before a site is left out
+    std::chrono::milliseconds retry_site{600000};
+    size_t max_files{500000};
+    size_t max_directories{50000};
+};
+
+struct OpenVerifyLocation {
+    enum class Status { Found, Absent, Unknown };  // Unknown: not found, and a site did not answer
+    // The step that settled the lookup.
+    enum class Via { FileCache, Directory, Hint, Broadcast, Redirector, Count };
+
+    Status status{Status::Unknown};
+    Via via{Via::Broadcast};
+    std::string rse;
+    std::string pfn;
+    bool redirector{false};            // found behind a redirector, so the site is not known
+    std::vector<std::string> skipped;  // sites that were left out and could have the file, not cached
+    size_t stats{0};
+    int file_broadcasts{0};
+    int directory_broadcasts{0};
+};
+
+// Finds the site of a file that is not in Rucio, with stats in the protocol of the client.
+//
+// The files of a directory are normally at one site. So the first file of a directory needs a stat at
+// every site, and the others only one. If a file is not found, one stat of its directory at every
+// site tells which sites can have it. Later misses in that directory only ask those sites.
+//
+// No cached answer is trusted for a miss alone: a file that is not at the expected site is still
+// looked for elsewhere, unless the directory was checked in the last missing_directory_ttl.
+class OpenVerifyLocator {
+   public:
+    using Clock = std::chrono::steady_clock;
+
+    OpenVerifyLocator(OpenVerifyStatProber& prober, OpenVerifyLocatorConfig config);
+    // The prober must have finished every stat before the locator is destroyed.
+
+    void SetSites(std::vector<OpenVerifySite> sites);
+    // Endpoints for this protocol that are not left out for lack of answers.
+    size_t ActiveSites(bool davs) const;
+
+    // Blocks until the file is found or the sites have answered.
+    OpenVerifyLocation Locate(const std::string& lfn, bool davs);
+
+    // /store/user/<name>, /store/group/<group>/<area> or an unmerged dataset. These often use one
+    // site for all their directories. Empty for other paths.
+    static std::string HintKey(const std::string& lfn);
+
+   private:
+    struct Wave;
+    struct Health {
+        int unknown{0};
+        Clock::time_point retry_at{};
+    };
+    using Sites = std::vector<OpenVerifySite>;
+    using Names = std::vector<std::string>;  // RSE names, most recent hit first
+
+    // Sends stats for `path` to the sites that `wanted` accepts and that the wave has not asked yet.
+    size_t Ask(const std::shared_ptr<Wave>& wave, const Sites& sites, const std::string& path, bool davs,
+               const std::function<bool(const OpenVerifySite&)>& wanted);
+    // Active and all endpoints for a protocol. The caller holds m_mutex.
+    std::pair<size_t, size_t> CountSites(bool davs) const;
+    // False for a site that is left out, unless most sites are.
+    bool Usable(const std::string& rse, bool davs);
+    void NoteAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer);
+    void Remember(const std::string& lfn, bool davs, const OpenVerifyLocation& result, const OpenVerifySite* site);
+    OpenVerifyLocation Search(const std::string& lfn, bool davs);
+
+    OpenVerifyStatProber& m_prober;
+    const OpenVerifyLocatorConfig m_config;
+
+    mutable std::mutex m_mutex;
+    std::condition_variable m_directory_done;
+    std::shared_ptr<const Sites> m_sites;
+    OpenVerifyTtlLru<OpenVerifyLocation> m_files;  // by protocol and LFN
+    OpenVerifyTtlLru<Names> m_directories;         // shared: the site is the same for both protocols
+    OpenVerifyTtlLru<Names> m_hints;
+    struct CheckedDirectory {
+        Names candidates;  // sites that have the directory or did not say. The others do not have it.
+        bool only_redirector{false};
+    };
+    OpenVerifyTtlLru<CheckedDirectory> m_checked_directories;  // by protocol and directory
+    // Directories without a known site that a thread is looking for. True when that search has ended.
+    std::unordered_map<std::string, std::shared_ptr<bool>> m_searching;
+    std::unordered_map<std::string, Health> m_health;
+};
