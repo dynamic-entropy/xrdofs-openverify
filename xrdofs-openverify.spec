@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.6.1
+Version:        0.6.2
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,10 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Wed Dec 30 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.2-1
+- Locator: save the list of sites in the state directory of the service, so that it works after a restart while
+  Rucio is down.
+
 * Wed Dec 30 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.1-1
 - Locator: end a search after 5 seconds. XRD_OPENVERIFY_LOCATE_TIMEOUT is now the limit for the whole search.
 - Locator: ignore sites that refuse, fail or do not reply. A file is absent if at least half of all sites said no.
