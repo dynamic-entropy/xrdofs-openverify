@@ -15,7 +15,8 @@
 
 #include "OpenVerifySiteMap.hh"
 
-enum class OpenVerifyStatAnswer { Found, Directory, Absent, Unknown };
+// Refused: the site works, but does not say whether it has the path. Unknown: a timeout or another error.
+enum class OpenVerifyStatAnswer { Found, Directory, Absent, Refused, Unknown };
 
 // Sends one stat without waiting. `done` runs once, on any thread, also when the prober is destroyed.
 class OpenVerifyStatProber {

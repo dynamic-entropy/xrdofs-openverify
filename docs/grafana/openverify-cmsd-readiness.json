@@ -2579,7 +2579,7 @@
         "x": 12,
         "y": 109
       },
-      "description": "A site that gives no clear answer 5 times in a row is left out for 10 minutes. No data means that the locator is off or has no list of sites from Rucio.",
+      "description": "A site that fails to answer 5 times in a row is left out for 10 minutes. Refusals do not count. No data means that the locator is off or has no list of sites from Rucio.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

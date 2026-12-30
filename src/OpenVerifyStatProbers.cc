@@ -76,8 +76,10 @@ class RootProber {
                 if (body) body->Get(info);
                 return Finish(info && info->TestFlags(XrdCl::StatInfo::IsDir) ? Answer::Directory : Answer::Found);
             }
-            const bool missing = st->code == XrdCl::errErrorResponse && st->errNo == kXR_NotFound;
-            Finish(missing ? Answer::Absent : Answer::Unknown);
+            const int error = st->code == XrdCl::errErrorResponse ? static_cast<int>(st->errNo) : 0;
+            Finish(error == kXR_NotFound        ? Answer::Absent
+                   : error == kXR_NotAuthorized ? Answer::Refused
+                                                : Answer::Unknown);
         }
 
         void Finish(Answer answer) {
@@ -256,6 +258,7 @@ class NetworkProber : public OpenVerifyStatProber {
 OpenVerifyStatAnswer OpenVerifyHttpStatAnswer(long status) {
     if (status / 100 == 2) return Answer::Found;
     if (status == 404 || status == 410) return Answer::Absent;
+    if (status == 401 || status == 403) return Answer::Refused;
     return Answer::Unknown;
 }
 

@@ -48,6 +48,7 @@ class FakeProber : public OpenVerifyStatProber {
         }
         if (delay.count()) std::this_thread::sleep_for(delay);
         if (silent.count(site)) return done(Answer::Unknown);
+        if (!refused.empty() && path.rfind(refused, 0) == 0 && site == "D") return done(Answer::Refused);
         const auto& files = content[site];
         const auto it = files.lower_bound(path);
         if (it != files.end() && it->rfind(path + "/", 0) == 0) return done(Answer::Directory);
@@ -57,6 +58,7 @@ class FakeProber : public OpenVerifyStatProber {
 
     std::map<std::string, std::set<std::string>> content;
     std::set<std::string> silent;
+    std::string refused;         // D refuses this path and everything below
     std::set<std::string> mute;  // like a redirector: no answer for a missing path
     std::chrono::milliseconds delay{0};
     std::atomic<int> stats{0};
@@ -172,8 +174,8 @@ void Test_Paths() {
            "dataset hint");
     Expect(OpenVerifyLocator::HintKey("/store/user/f").empty(), "no hint for a file in /store/user");
     Expect(OpenVerifyHttpStatAnswer(200) == Answer::Found && OpenVerifyHttpStatAnswer(404) == Answer::Absent &&
-               OpenVerifyHttpStatAnswer(403) == Answer::Unknown && OpenVerifyHttpStatAnswer(302) == Answer::Unknown &&
-               OpenVerifyHttpStatAnswer(500) == Answer::Unknown,
+               OpenVerifyHttpStatAnswer(403) == Answer::Refused && OpenVerifyHttpStatAnswer(401) == Answer::Refused &&
+               OpenVerifyHttpStatAnswer(302) == Answer::Unknown && OpenVerifyHttpStatAnswer(500) == Answer::Unknown,
            "HTTP answers");
 }
 
@@ -245,6 +247,29 @@ void Test_SilentSites() {
     g.prober.content["D"] = {"/store/user/u/d/2"};
     g.Count("/store/user/u/d/2");
     Expect(g.last.rse == "D" && g.locator.ActiveSites(false) == 4, "a site that answers again is used again");
+}
+
+void Test_ARefusalIsASignOfLife() {
+    OpenVerifyLocatorConfig config;
+    config.max_unknown = 3;
+    config.missing_ttl = config.missing_directory_ttl = std::chrono::seconds(0);
+    Fixture f(config);
+    f.prober.refused = "/store/user/u";
+    f.prober.content["D"] = {"/store/data/d/1"};
+    for (int i = 0; i < 5; ++i) f.Count("/store/user/u/d/" + std::to_string(i));
+    Expect(f.last.status == Status::Unknown, "a refusal is not a no");
+    Expect(f.locator.ActiveSites(false) == 4, "a site that refuses is not left out");
+    f.Count("/store/data/d/1");
+    Expect(f.last.rse == "D", "and is asked for other paths");
+
+    // Two timeouts before each refusal: the file and its directory.
+    for (int i = 0; i < 3; ++i) {
+        f.prober.silent = {"D"};
+        f.locator.Locate({"/store/data/x/" + std::to_string(i), false, {"A", "B", "C"}, true, {}});
+        f.prober.silent.clear();
+        f.Count("/store/user/u/d/" + std::to_string(i));
+    }
+    Expect(f.locator.ActiveSites(false) == 4, "a refusal ends a series of timeouts");
 }
 
 void Test_AnOutageIsNotAnAbsentFile() {
@@ -601,6 +626,7 @@ int main() {
     Test_MissingFiles();
     Test_MissingEntriesExpire();
     Test_SilentSites();
+    Test_ARefusalIsASignOfLife();
     Test_AnOutageIsNotAnAbsentFile();
     Test_RedirectorIsLast();
     Test_SilentRedirector();

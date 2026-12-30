@@ -16,5 +16,5 @@ struct OpenVerifyStatCredentials {
 std::unique_ptr<OpenVerifyStatProber> OpenVerifyMakeStatProber(OpenVerifyStatCredentials credentials,
                                                                int timeout_seconds);
 
-// Meaning of a final HTTP status. 403 is not an answer: many sites give it for missing files too.
+// Meaning of a final HTTP status. 403 does not say that a file exists: many sites give it for missing files too.
 OpenVerifyStatAnswer OpenVerifyHttpStatAnswer(long status);
