@@ -50,7 +50,10 @@ class FakeProber : public OpenVerifyStatProber {
         for (int i = 0; hold && i < 10000; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (silent.count(site)) return done(Answer::Unknown);
         if (!refused.empty() && path.rfind(refused, 0) == 0 && site == "D") return done(Answer::Refused);
-        const auto& files = content[site];
+        // Lookups can run at the same time, so do not add the site to the map.
+        static const std::set<std::string> nothing;
+        const auto known = content.find(site);
+        const auto& files = known == content.end() ? nothing : known->second;
         const auto it = files.lower_bound(path);
         if (it != files.end() && it->rfind(path + "/", 0) == 0) return done(Answer::Directory);
         const bool found = it != files.end() && *it == path;

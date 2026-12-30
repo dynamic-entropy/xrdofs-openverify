@@ -255,7 +255,7 @@ All names start with `xrootd_openverify_locator`.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `_lookups_total` | `protocol`, `cmsd`, `locator` | Lookups by the answer of cmsd (`found`, `unverified`, `stall`, `missing`, `not_asked`, `other`) and of the locator (`found`, `absent`, `unknown`, or `directory` if the path is a directory). `not_asked` is an HTTP client, or a file that the live locator found. `missing` is any cmsd error. |
+| `_lookups_total` | `protocol`, `cmsd`, `locator` | Lookups by the answer of cmsd (`found`, `unverified`, `stall`, `missing`, `not_asked`, `other`) and of the locator (`found`, `absent`, `unknown`, or `directory` if the path is a directory). `unknown` includes lookups that were dropped, because the file then needed cmsd too. `not_asked` is an HTTP client, or a file that the live locator found. `missing` is any cmsd error. |
 | `_missed_total` | `protocol`, `reason`, `namespace`, `locator` | Files that cmsd found and the locator did not. `reason` is why Rucio did not answer, as in `cmsd_fallback_total`. These files still need cmsd. |
 | `_via_total` | `protocol`, `via`, `locator` | The step that settled the lookup: `file_cache`, `directory`, `hint`, `broadcast` or `redirector`. |
 | `_stats_total` | `protocol` | Stats sent to sites. |
