@@ -444,6 +444,7 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_locate_site[std::size(kCompareResults)]{};
     std::atomic<uint64_t> m_locate_dropped{0};
     std::atomic<uint64_t> m_locate_sites[2]{};
+    std::atomic<bool> m_locate_on{false};  // has a list of sites. Stays on if no site answers.
     std::atomic<uint64_t> m_opens{0};
     std::atomic<uint64_t> m_loc_rucio_verified{0};
     std::atomic<uint64_t> m_loc_rucio_cache{0};

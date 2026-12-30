@@ -148,6 +148,7 @@ void OpenVerifyLocateService::SetSites(std::vector<OpenVerifySite> sites) {
         }
     }
     m_locator->SetSites(std::move(sites));
+    m_metrics.SetLocateSites(m_locator->ActiveSites(false), m_locator->ActiveSites(true));
 }
 
 bool OpenVerifyLocateService::Covers(const std::string& lfn) const {
@@ -425,7 +426,6 @@ std::chrono::seconds OpenVerifyLocateService::Refresh() {
     m_log.Emsg(failed ? " WARN" : " INFO", message.c_str());
     m_known_sites = sites;
     SetSites(std::move(sites));
-    m_metrics.SetLocateSites(m_locator->ActiveSites(false), m_locator->ActiveSites(true));
     if (failed) return kRefreshPartial;
     return kRefreshInterval;
 }

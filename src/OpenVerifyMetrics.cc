@@ -672,7 +672,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                     "Wall time of one Rucio list_replicas (cache miss; excludes verify).", "rucio", m_locate_rtt_rucio);
 
     // Only after the first list of sites, so that a server without the locator does not export zeros.
-    if (m_locate_sites[0].load(std::memory_order_relaxed) || m_locate_sites[1].load(std::memory_order_relaxed)) {
+    if (m_locate_on.load(std::memory_order_relaxed)) {
         emit_delay_hist("xrootd_openverify_locator_seconds", "Wall time of one lookup that sent at least one stat.",
                         "sites", m_locate_rtt_sites);
         const auto counter = [&](const char* name, const char* help, const char* type = "counter") {
@@ -1370,6 +1370,7 @@ void OpenVerifyMetrics::RecordLocateDropped() {
 void OpenVerifyMetrics::SetLocateSites(size_t root, size_t davs) {
     m_locate_sites[0].store(root, std::memory_order_relaxed);
     m_locate_sites[1].store(davs, std::memory_order_relaxed);
+    m_locate_on.store(true, std::memory_order_relaxed);
     NoteUpdate();
 }
 
