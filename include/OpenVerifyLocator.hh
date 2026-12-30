@@ -15,7 +15,7 @@
 
 #include "OpenVerifySiteMap.hh"
 
-enum class OpenVerifyStatAnswer { Found, Absent, Unknown };
+enum class OpenVerifyStatAnswer { Found, Directory, Absent, Unknown };
 
 // Sends one stat without waiting. `done` runs once, on any thread, also when the prober is destroyed.
 class OpenVerifyStatProber {
@@ -88,7 +88,8 @@ struct OpenVerifyLocatorConfig {
 };
 
 struct OpenVerifyLocation {
-    enum class Status { Found, Absent, Unknown };  // Unknown: not found, and a site did not answer
+    // Unknown: not found, and a site did not answer. Directory: the path is not a file. HEAD requests cannot tell.
+    enum class Status { Found, Absent, Unknown, Directory, Count };
     // The step that settled the lookup.
     enum class Via { FileCache, Directory, Hint, Broadcast, Redirector, Count };
 
@@ -101,6 +102,17 @@ struct OpenVerifyLocation {
     size_t stats{0};
     int file_broadcasts{0};
     int directory_broadcasts{0};
+};
+
+struct OpenVerifyLocateRequest {
+    std::string lfn;
+    bool davs{false};
+    std::vector<std::string> exclude;  // RSEs that must not be asked, sorted. The result is cached separately
+    // False: return nothing instead of waiting for another thread that looks for the same directory.
+    bool wait{true};
+    // Called at most once, as soon as the result is known. A search for a missing file goes on after that,
+    // to learn which sites have the directory.
+    std::function<void(const OpenVerifyLocation&)> settled{};
 };
 
 // Finds the site of a file that is not in Rucio, with stats in the protocol of the client.
@@ -123,7 +135,15 @@ class OpenVerifyLocator {
     size_t ActiveSites(bool davs) const;
 
     // Blocks until the file is found or the sites have answered.
-    OpenVerifyLocation Locate(const std::string& lfn, bool davs);
+    OpenVerifyLocation Locate(const std::string& lfn, bool davs) { return *Locate({lfn, davs, {}, true, {}}); }
+    // Empty only if the request does not want to wait.
+    std::optional<OpenVerifyLocation> Locate(const OpenVerifyLocateRequest& request);
+    // The remembered result. Sends nothing.
+    std::optional<OpenVerifyLocation> Cached(const OpenVerifyLocateRequest& request);
+    // The file is not usable where it was found. The next lookup asks the sites again.
+    void Forget(const std::string& lfn, bool davs);
+    // The RSEs with such an endpoint, sorted.
+    std::vector<std::string> SitesWith(bool davs, const std::function<bool(const std::string& host, int port)>& match);
 
     // /store/user/<name>, /store/group/<group>/<area> or an unmerged dataset. These often use one
     // site for all their directories. Empty for other paths.
@@ -146,8 +166,10 @@ class OpenVerifyLocator {
     // False for a site that is left out, unless most sites are.
     bool Usable(const std::string& rse, bool davs);
     void NoteAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer);
-    void Remember(const std::string& lfn, bool davs, const OpenVerifyLocation& result, const OpenVerifySite* site);
-    OpenVerifyLocation Search(const std::string& lfn, bool davs);
+    // The caller holds m_mutex.
+    std::optional<OpenVerifyLocation> CachedLocked(const OpenVerifyLocateRequest& request, Clock::time_point now);
+    void Remember(const OpenVerifyLocateRequest& request, const OpenVerifyLocation& result, const OpenVerifySite* site);
+    OpenVerifyLocation Search(const OpenVerifyLocateRequest& request);
 
     OpenVerifyStatProber& m_prober;
     const OpenVerifyLocatorConfig m_config;
@@ -155,7 +177,7 @@ class OpenVerifyLocator {
     mutable std::mutex m_mutex;
     std::condition_variable m_directory_done;
     std::shared_ptr<const Sites> m_sites;
-    OpenVerifyTtlLru<OpenVerifyLocation> m_files;  // by protocol and LFN
+    OpenVerifyTtlLru<OpenVerifyLocation> m_files;  // by protocol, LFN and excluded RSEs
     OpenVerifyTtlLru<Names> m_directories;         // shared: the site is the same for both protocols
     OpenVerifyTtlLru<Names> m_hints;
     struct CheckedDirectory {

@@ -52,6 +52,8 @@ const char* StatusName(OpenVerifyLocation::Status status) {
             return "found";
         case OpenVerifyLocation::Status::Absent:
             return "absent";
+        case OpenVerifyLocation::Status::Directory:
+            return "directory";
         default:
             return "unknown";
     }
@@ -70,8 +72,8 @@ std::pair<std::string, int> Endpoint(const std::string& in) {
 }  // namespace
 
 std::unique_ptr<OpenVerifyLocateService> OpenVerifyLocateService::FromEnv(XrdSysError& log, OpenVerifyMetrics& metrics,
-                                                                        OpenVerifyRucio& rucio,
-                                                                        OpenVerifyStatCredentials credentials) {
+                                                                          OpenVerifyRucio& rucio,
+                                                                          OpenVerifyStatCredentials credentials) {
     const std::string mode = Env("XRD_OPENVERIFY_LOCATE", "");
     if (mode.empty() || mode == "0") return nullptr;
     if (mode != "shadow") {
@@ -97,7 +99,7 @@ std::unique_ptr<OpenVerifyLocateService> OpenVerifyLocateService::FromEnv(XrdSys
 }
 
 OpenVerifyLocateService::OpenVerifyLocateService(XrdSysError& log, OpenVerifyMetrics& metrics, OpenVerifyRucio* rucio,
-                                               std::unique_ptr<OpenVerifyStatProber> prober, Config config)
+                                                 std::unique_ptr<OpenVerifyStatProber> prober, Config config)
     : m_log(log), m_metrics(metrics), m_rucio(rucio), m_config(std::move(config)), m_prober(std::move(prober)) {
     OpenVerifyLocatorConfig locator;
     // The prober gives up first, so that a slow site counts as one without an answer.
@@ -119,8 +121,8 @@ OpenVerifyLocateService::~OpenVerifyLocateService() {
 }
 
 void OpenVerifyLocateService::Submit(const std::string& lfn, bool davs, OpenVerifyRucioLookupResult rucio,
-                                    const std::string& outcome, const std::string& cmsd_host,
-                                    const std::string& data_server) {
+                                     const std::string& outcome, const std::string& cmsd_host,
+                                     const std::string& data_server) {
     // Only files that Rucio does not know. Skipped is a path in RUCIO_IGNORE_PREFIX.
     if (rucio != OpenVerifyRucioLookupResult::Skipped && rucio != OpenVerifyRucioLookupResult::Empty) return;
     if (OpenVerifyRucioMatchedIgnorePrefix(lfn, m_config.prefixes).empty() || !OpenVerifyLocatablePath(lfn)) return;

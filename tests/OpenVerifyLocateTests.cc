@@ -50,7 +50,8 @@ class FakeProber : public OpenVerifyStatProber {
         if (silent.count(site)) return done(Answer::Unknown);
         const auto& files = content[site];
         const auto it = files.lower_bound(path);
-        const bool found = it != files.end() && (*it == path || it->rfind(path + "/", 0) == 0);
+        if (it != files.end() && it->rfind(path + "/", 0) == 0) return done(Answer::Directory);
+        const bool found = it != files.end() && *it == path;
         done(found ? Answer::Found : mute.count(site) ? Answer::Unknown : Answer::Absent);
     }
 
@@ -296,6 +297,63 @@ void Test_SilentRedirector() {
     Expect(f.last.status == Status::Absent, "absent if nobody has the directory");
 }
 
+void Test_ExcludedSites() {
+    Fixture f;
+    f.prober.content["A"] = {"/store/user/u/d/1"};
+    f.prober.content["C"] = {"/store/user/u/d/1"};
+    const std::string lfn = "/store/user/u/d/1";
+    f.Count(lfn);
+    Expect(f.last.rse == "A", "found at the first site");
+    f.prober.asked.clear();
+    auto other = f.locator.Locate({lfn, false, {"A"}, true, {}});
+    Expect(other->rse == "C" && f.prober.asked["A"].empty(), "an excluded site is not asked and not returned");
+    other = f.locator.Locate({lfn, false, {"A", "C"}, true, {}});
+    Expect(other->status == Status::Absent, "absent at the other sites");
+    f.Count(lfn);
+    Expect(f.last.rse == "A" && f.last.via == Via::FileCache, "that is not the answer without exclusions");
+    Expect(f.locator.Cached({lfn, false, {"A"}, true, {}})->rse == "C", "but it is remembered");
+    f.locator.Forget(lfn, false);
+    Expect(!f.locator.Cached({lfn, false, {}, true, {}}) && f.Count(lfn) > 0, "a forgotten file is looked for again");
+    const auto names = f.locator.SitesWith(
+        true, [](const std::string& host, int port) { return port == 1095 && (host == "D" || host == "B"); });
+    Expect(names == std::vector<std::string>{"B", "D"}, "sites by endpoint");
+}
+
+void Test_ADirectoryIsNotAFile() {
+    Fixture f;
+    f.prober.content["A"] = {"/store/user/u/d/1"};
+    f.Count("/store/user/u/d");
+    Expect(f.last.status == Status::Directory, "a directory is not a found file");
+    Expect(f.Count("/store/user/u/d") == 0 && f.last.status == Status::Directory, "and it is remembered");
+}
+
+// A client gets the answer for a missing file before the search for its directory.
+void Test_SettledBeforeTheDirectorySearch() {
+    Fixture f;
+    int calls = 0;
+    size_t stats = 0;
+    const OpenVerifyLocateRequest request{
+        "/store/user/u/d/1", false, {}, true, [&](const OpenVerifyLocation& result) {
+            ++calls;
+            stats = f.prober.stats;
+            Expect(result.status == Status::Absent, "settled as absent");
+            Expect(f.locator.Cached({"/store/user/u/d/1", false, {}, true, {}}).has_value(), "and remembered at once");
+        }};
+    f.locator.Locate(request);
+    Expect(calls == 1 && stats == 4 && f.prober.stats == 8, "before the stats of the directory");
+}
+
+void Test_NoWaitForAnotherSearch() {
+    Fixture f;
+    f.prober.content["A"] = {"/store/user/u/d/1", "/store/user/u/d/2"};
+    f.prober.delay = std::chrono::milliseconds(50);
+    std::thread first([&] { f.locator.Locate("/store/user/u/d/1", false); });
+    while (!f.prober.stats) std::this_thread::yield();
+    Expect(!f.locator.Locate({"/store/user/u/d/2", false, {}, false, {}}), "another thread looks for the directory");
+    first.join();
+    Expect(f.locator.Locate({"/store/user/u/d/2", false, {}, false, {}})->rse == "A", "and now it is known");
+}
+
 void Test_ASkippedSiteStaysACandidate() {
     OpenVerifyLocatorConfig config;
     config.max_unknown = 1;
@@ -511,6 +569,10 @@ int main() {
     Test_AnOutageIsNotAnAbsentFile();
     Test_RedirectorIsLast();
     Test_SilentRedirector();
+    Test_ExcludedSites();
+    Test_ADirectoryIsNotAFile();
+    Test_SettledBeforeTheDirectorySearch();
+    Test_NoWaitForAnotherSearch();
     Test_ASkippedSiteStaysACandidate();
     Test_ALateSiteIsNotARedirector();
     Test_NoSites();

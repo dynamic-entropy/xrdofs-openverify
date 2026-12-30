@@ -64,7 +64,11 @@ class RootProber {
             const std::unique_ptr<Handler> self(this);
             const std::unique_ptr<XrdCl::XRootDStatus> st(status);
             const std::unique_ptr<XrdCl::AnyObject> body(response);
-            if (st->IsOK()) return Finish(Answer::Found);
+            if (st->IsOK()) {
+                XrdCl::StatInfo* info = nullptr;
+                if (body) body->Get(info);
+                return Finish(info && info->TestFlags(XrdCl::StatInfo::IsDir) ? Answer::Directory : Answer::Found);
+            }
             const bool missing = st->code == XrdCl::errErrorResponse && st->errNo == kXR_NotFound;
             Finish(missing ? Answer::Absent : Answer::Unknown);
         }

@@ -8,6 +8,12 @@ constexpr size_t kMaxNames = 4;
 
 std::string Keyed(bool davs, const std::string& path) { return (davs ? "davs " : "root ") + path; }
 
+std::string FileKey(const OpenVerifyLocateRequest& request) {
+    std::string key = Keyed(request.davs, request.lfn);
+    for (const auto& rse : request.exclude) key += " -" + rse;
+    return key;
+}
+
 std::string Parent(const std::string& lfn) { return lfn.substr(0, lfn.rfind('/')); }
 
 bool Contains(const std::vector<std::string>& names, const std::string& name) {
@@ -34,6 +40,7 @@ struct OpenVerifyLocator::Wave {
     std::vector<std::string> asked;
     std::vector<std::string> skipped;  // left out for lack of answers
     std::vector<std::string> found;
+    std::vector<std::string> directories;  // the ones in `found` where the path is a directory
     std::vector<std::string> absent;
 
     enum class Until { FirstFound, AllAnswered };
@@ -153,6 +160,10 @@ size_t OpenVerifyLocator::Ask(const std::shared_ptr<Wave>& wave, const Sites& si
             std::lock_guard<std::mutex> lock(wave->mutex);
             --wave->pending;
             if (answer == OpenVerifyStatAnswer::Found) wave->found.push_back(rse);
+            if (answer == OpenVerifyStatAnswer::Directory) {
+                wave->found.push_back(rse);
+                wave->directories.push_back(rse);
+            }
             if (answer == OpenVerifyStatAnswer::Absent) wave->absent.push_back(rse);
             wave->changed.notify_all();
         });
@@ -160,14 +171,16 @@ size_t OpenVerifyLocator::Ask(const std::shared_ptr<Wave>& wave, const Sites& si
     return targets.size();
 }
 
-void OpenVerifyLocator::Remember(const std::string& lfn, bool davs, const OpenVerifyLocation& result,
+void OpenVerifyLocator::Remember(const OpenVerifyLocateRequest& request, const OpenVerifyLocation& result,
                                  const OpenVerifySite* site) {
+    const auto& [lfn, davs, exclude, wait, settled] = request;
     const auto now = Clock::now();
     const bool found = result.status == OpenVerifyLocation::Status::Found;
+    const bool exists = found || result.status == OpenVerifyLocation::Status::Directory;
     auto cached = result;
     cached.skipped = {};  // too large to keep for every file
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_files.Put(Keyed(davs, lfn), std::move(cached), now + (found ? m_config.found_ttl : m_config.missing_ttl));
+    m_files.Put(FileKey(request), std::move(cached), now + (exists ? m_config.found_ttl : m_config.missing_ttl));
     // The site behind a redirector is not known, so it says nothing about the other files.
     if (!found || (!davs && site->root_is_redirector)) return;
     auto promote = [&](OpenVerifyTtlLru<Names>& map, const std::string& key) {
@@ -184,7 +197,9 @@ void OpenVerifyLocator::Remember(const std::string& lfn, bool davs, const OpenVe
     if (!hint.empty()) promote(m_hints, hint);
 }
 
-OpenVerifyLocation OpenVerifyLocator::Search(const std::string& lfn, bool davs) {
+OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& request) {
+    const std::string& lfn = request.lfn;
+    const bool davs = request.davs;
     using Until = Wave::Until;
     using Via = OpenVerifyLocation::Via;
     using Status = OpenVerifyLocation::Status;
@@ -212,7 +227,9 @@ OpenVerifyLocation OpenVerifyLocator::Search(const std::string& lfn, bool davs) 
     const auto wave = std::make_shared<Wave>();
     std::string rse;
     auto ask = [&](const std::function<bool(const OpenVerifySite&)>& wanted) {
-        const auto sent = Ask(wave, *sites, lfn, davs, wanted);
+        const auto sent = Ask(wave, *sites, lfn, davs, [&](const OpenVerifySite& site) {
+            return wanted(site) && !Contains(request.exclude, site.rse);
+        });
         result.stats += sent;
         return sent;
     };
@@ -239,12 +256,15 @@ OpenVerifyLocation OpenVerifyLocator::Search(const std::string& lfn, bool davs) 
 
     if (!rse.empty()) {
         const auto site = std::find_if(sites->begin(), sites->end(), [&](const auto& s) { return s.rse == rse; });
-        result.status = Status::Found;
+        {
+            std::lock_guard<std::mutex> lock(wave->mutex);
+            result.status = Contains(wave->directories, rse) ? Status::Directory : Status::Found;
+        }
         result.rse = rse;
         result.redirector = redirector(*site);
         if (result.redirector) result.via = Via::Redirector;
         result.pfn = site->Protocol(davs)->Pfn(lfn);
-        Remember(lfn, davs, result, &*site);
+        Remember(request, result, &*site);
         return result;
     }
 
@@ -255,7 +275,13 @@ OpenVerifyLocation OpenVerifyLocator::Search(const std::string& lfn, bool davs) 
         result.skipped = wave->skipped;
     }
     bool only_redirector = checked && checked->only_redirector;
+    result.status = unclear.empty() && !only_redirector ? Status::Absent : Status::Unknown;
     if (!checked) {
+        // Only a redirector can still change the result.
+        if (request.settled && std::none_of(sites->begin(), sites->end(), redirector)) {
+            Remember(request, result, nullptr);
+            request.settled(result);
+        }
         const auto directory_wave = std::make_shared<Wave>();
         const auto sent = Ask(directory_wave, *sites, directory, davs, [](const auto&) { return true; });
         result.stats += sent;
@@ -286,26 +312,57 @@ OpenVerifyLocation OpenVerifyLocator::Search(const std::string& lfn, bool davs) 
         }
     }
     // If only a redirector has the directory, its silence about the file is not a no.
-    result.status = unclear.empty() && !only_redirector ? Status::Absent : Status::Unknown;
-    Remember(lfn, davs, result, nullptr);
+    if (only_redirector) result.status = Status::Unknown;
+    Remember(request, result, nullptr);
     return result;
 }
 
-OpenVerifyLocation OpenVerifyLocator::Locate(const std::string& lfn, bool davs) {
-    const std::string directory = Parent(lfn);
-    const std::string search_key = Keyed(davs, directory);
+std::optional<OpenVerifyLocation> OpenVerifyLocator::CachedLocked(const OpenVerifyLocateRequest& request,
+                                                                  Clock::time_point now) {
+    const auto* cached = m_files.Get(FileKey(request), now);
+    if (!cached) return std::nullopt;
+    auto result = *cached;
+    result.via = OpenVerifyLocation::Via::FileCache;
+    result.stats = 0;
+    result.file_broadcasts = result.directory_broadcasts = 0;
+    return result;
+}
+
+std::optional<OpenVerifyLocation> OpenVerifyLocator::Cached(const OpenVerifyLocateRequest& request) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return CachedLocked(request, Clock::now());
+}
+
+void OpenVerifyLocator::Forget(const std::string& lfn, bool davs) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_files.Erase(Keyed(davs, lfn));
+}
+
+std::vector<std::string> OpenVerifyLocator::SitesWith(
+    bool davs, const std::function<bool(const std::string& host, int port)>& match) {
+    std::shared_ptr<const Sites> sites;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        sites = m_sites;
+    }
+    std::vector<std::string> names;
+    for (const auto& site : *sites) {
+        const auto& protocol = site.Protocol(davs);
+        if (protocol && match(protocol->host, protocol->port)) names.push_back(site.rse);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+std::optional<OpenVerifyLocation> OpenVerifyLocator::Locate(const OpenVerifyLocateRequest& request) {
+    const std::string directory = Parent(request.lfn);
+    const std::string search_key = Keyed(request.davs, directory);
     std::shared_ptr<bool> search;  // set if this thread looks for a new directory
     {
         std::unique_lock<std::mutex> lock(m_mutex);
         for (bool waited = false;; waited = true) {
             const auto now = Clock::now();
-            if (const auto* cached = m_files.Get(Keyed(davs, lfn), now)) {
-                auto result = *cached;
-                result.via = OpenVerifyLocation::Via::FileCache;
-                result.stats = 0;
-                result.file_broadcasts = result.directory_broadcasts = 0;
-                return result;
-            }
+            if (auto cached = CachedLocked(request, now)) return cached;
             if (m_directories.Get(directory, now) || m_checked_directories.Get(search_key, now)) break;
             // The search can end without a site for the directory, for example behind a redirector. Then the
             // others search at the same time and not one after the other.
@@ -316,6 +373,7 @@ OpenVerifyLocation OpenVerifyLocator::Locate(const std::string& lfn, bool davs) 
                 current = search = std::make_shared<bool>(false);
                 break;
             }
+            if (!request.wait) return std::nullopt;
             m_directory_done.wait(lock, [done = current] { return *done; });
         }
     }
@@ -331,5 +389,5 @@ OpenVerifyLocation OpenVerifyLocator::Locate(const std::string& lfn, bool davs) 
             locator.m_directory_done.notify_all();
         }
     } release{*this, search_key, search};
-    return Search(lfn, davs);
+    return Search(request);
 }

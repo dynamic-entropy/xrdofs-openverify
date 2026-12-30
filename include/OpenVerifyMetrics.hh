@@ -414,7 +414,7 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_rucio_cmsd_compare[std::size(kCompareResults)]{};
     static constexpr const char* kCmsdAnswers[] = {"found", "unverified", "stall", "missing", "not_asked", "other"};
     static_assert(std::size(kCmsdAnswers) == static_cast<size_t>(OpenVerifyCmsdAnswer::Count));
-    static constexpr const char* kLocateStatus[] = {"found", "absent", "unknown"};
+    static constexpr const char* kLocateStatus[] = {"found", "absent", "unknown", "directory"};
     static constexpr const char* kLocateVia[] = {"file_cache", "directory", "hint", "broadcast", "redirector"};
     std::atomic<uint64_t> m_locate_answers[2][std::size(kCmsdAnswers)][std::size(kLocateStatus)]{};
     std::atomic<uint64_t> m_locate_via[2][std::size(kLocateVia)][std::size(kLocateStatus)]{};
