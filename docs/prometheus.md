@@ -263,7 +263,7 @@ All names start with `xrootd_openverify_locator`.
 | `_site_total` | `result` | Files that both found, with the server compared as in `rucio_cmsd_compare_total`. |
 | `_seconds` | `source` | Time of a lookup that sent stats. |
 | `_dropped_total` | | Lookups dropped because the queue was full or, in live mode, because no worker was free for 10 seconds. |
-| `_sites` | `protocol` | Sites that can be asked. Sites without recent answers are left out. |
+| `_sites` | `protocol` | Sites that can be asked. A site that fails to answer 5 times in a row is left out until it answers again. It is tested once a minute. |
 
 ```promql
 # Share of the files found by cmsd that the locator finds too

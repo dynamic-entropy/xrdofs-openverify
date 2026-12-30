@@ -96,6 +96,24 @@ class LateProber : public OpenVerifyStatProber {
     std::multimap<std::string, Done> m_held;
 };
 
+// D can hang. Then its answers come when the prober is destroyed.
+class HangingProber : public FakeProber {
+   public:
+    ~HangingProber() override {
+        for (auto& done : m_held) done(Answer::Unknown);
+    }
+    void Stat(const std::string& pfn, bool davs, Done done) override {
+        if (!hang || pfn.find("://D:") == std::string::npos) return FakeProber::Stat(pfn, davs, std::move(done));
+        ++held;
+        m_held.push_back(std::move(done));
+    }
+    std::atomic<bool> hang{false};
+    std::atomic<int> held{0};
+
+   private:
+    std::vector<Done> m_held;
+};
+
 OpenVerifySite Site(const std::string& name, bool redirector = false) {
     OpenVerifySite site;
     site.rse = name;
@@ -252,6 +270,78 @@ void Test_SilentSites() {
     g.prober.content["D"] = {"/store/user/u/d/2"};
     g.Count("/store/user/u/d/2");
     Expect(g.last.rse == "D" && g.locator.ActiveSites(false) == 4, "a site that answers again is used again");
+}
+
+// As at Wisconsin on 2026-12-30: a site hangs for some time and then works again.
+void Test_ASiteThatHungIsFoundAgain(bool davs) {
+    OpenVerifyLocatorConfig config;
+    config.timeout = std::chrono::seconds(60);
+    config.retry_site = config.missing_ttl = std::chrono::seconds(0);
+    auto prober = std::make_unique<HangingProber>();
+    prober->content["D"] = {"/store/user/u/d/1", "/store/user/u/d/2"};
+    OpenVerifyLocator locator(*prober, config);
+    locator.SetSites({Site("A"), Site("B"), Site("C"), Site("D")});
+    prober->silent = {"D"};  // the stats time out
+    for (int i = 0; i < 3; ++i) locator.Locate("/store/user/u/x" + std::to_string(i) + "/1", davs);
+    Expect(locator.ActiveSites(davs) == 3, "a site that hangs is left out");
+
+    prober->silent.clear();
+    prober->hang = true;
+    const auto start = OpenVerifyLocator::Clock::now();
+    const auto missed = locator.Locate("/store/user/u/d/1", davs);
+    Expect(OpenVerifyLocator::Clock::now() - start < std::chrono::seconds(30), "a search does not wait for its test");
+    Expect(prober->held == 2, "a stat tests it for the file and for the directory");
+    Expect(missed.status == Status::Absent && missed.skipped == std::vector<std::string>{"D"},
+           "the result names the site that did not answer");
+
+    prober->hang = false;
+    const auto found = locator.Locate("/store/user/u/d/2", davs);
+    Expect(found.status == Status::Found && found.rse == "D", "its files are found when it works again");
+    Expect(locator.ActiveSites(davs) == 4, "and it is used as before");
+    Expect(locator.Locate("/store/user/u/d/1", davs).rse == "D", "also the file that was missed");
+    prober.reset();  // the late answers come now, and the locator still exists
+}
+
+void Test_AnswersOfATestedSite() {
+    OpenVerifyLocatorConfig config;
+    config.max_unknown = 1;
+    config.retry_site = std::chrono::seconds(0);
+    Fixture f(config);
+    f.prober.silent = {"D"};
+    f.Count("/store/user/u/d1/1");
+    f.prober.silent.clear();
+    f.Count("/store/user/u/d2/1");
+    Expect(f.last.status == Status::Absent && f.last.skipped.empty(), "a site that answers again is not named");
+    Expect(f.locator.ActiveSites(false) == 4 && f.Count("/store/user/u/d2/2") == 0, "nor asked in vain");
+
+    Fixture g(config);
+    g.prober.silent = {"D"};
+    g.Count("/store/user/u/d1/1");
+    g.prober.silent.clear();
+    g.prober.refused = "/store/user/u";
+    g.Count("/store/user/u/d2/1");
+    Expect(g.last.status == Status::Unknown && g.last.skipped.empty(), "a refusal is still not a no");
+}
+
+// Only D has a rule for the file, and it does not answer.
+void Test_AnUnansweredTestSaysNothing() {
+    OpenVerifyLocatorConfig config;
+    config.max_unknown = 1;
+    config.retry_site = std::chrono::seconds(0);
+    Fixture f(config);
+    auto a = Site("A");
+    auto b = Site("B");
+    for (auto* site : {&a, &b}) {
+        site->root->tfc_proto = "p";
+        site->root->tfc = {{"p", "", "/store/data/$1", std::regex("/store/data/(.*)")}};
+    }
+    f.locator.SetSites({a, b, Site("D")});
+    f.prober.silent = {"D"};
+    f.Count("/store/user/u/d1/1");
+    Expect(f.locator.ActiveSites(false) == 2, "D is left out");
+    f.Count("/store/user/u/d2/1");
+    Expect(f.last.status == Status::Unknown && !f.locator.Cached({"/store/user/u/d2/1", false, {}, true, {}}),
+           "nobody answered: unknown, and not remembered");
 }
 
 void Test_ARefusalIsASignOfLife() {
@@ -649,6 +739,10 @@ int main() {
     Test_MissingFiles();
     Test_MissingEntriesExpire();
     Test_SilentSites();
+    Test_ASiteThatHungIsFoundAgain(false);
+    Test_ASiteThatHungIsFoundAgain(true);
+    Test_AnswersOfATestedSite();
+    Test_AnUnansweredTestSaysNothing();
     Test_ARefusalIsASignOfLife();
     Test_AnOutageIsNotAnAbsentFile();
     Test_RedirectorIsLast();

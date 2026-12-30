@@ -53,7 +53,7 @@ struct OpenVerifyLocator::Wave {
     std::condition_variable changed;
     size_t pending{0};
     std::vector<std::string> asked;
-    std::vector<std::string> skipped;  // left out for lack of answers
+    std::vector<std::string> skipped;  // left out for lack of answers, also while a stat tests them again
     std::vector<std::string> no_path;  // have no rule for this path
     std::vector<std::string> found;
     std::vector<std::string> directories;  // the ones in `found` where the path is a directory
@@ -119,19 +119,18 @@ std::string OpenVerifyLocator::HintKey(const std::string& lfn) {
     return {};
 }
 
-bool OpenVerifyLocator::Usable(const std::string& rse, bool davs) {
+OpenVerifyLocator::Use OpenVerifyLocator::HowToUse(const std::string& rse, bool davs) {
     const auto now = Clock::now();
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto it = m_health.find(Keyed(davs, rse));
-    if (it == m_health.end() || it->second.unknown < m_config.max_unknown) return true;
-    if (now < it->second.retry_at) {
-        // If most sites do not answer, the problem is probably here: the network or the credentials.
-        // Without those sites, a file at one of them would look absent.
-        const auto [active, total] = CountSites(davs);
-        return active * 2 < total;
-    }
-    it->second.retry_at = now + m_config.retry_site;  // one stat tests the site again
-    return true;
+    if (it == m_health.end() || it->second.unknown < m_config.max_unknown) return Use::Ask;
+    // If most sites do not answer, the problem is probably here: the network or the credentials.
+    // Without those sites, a file at one of them would look absent.
+    const auto [active, total] = CountSites(davs);
+    if (active * 2 < total) return Use::Ask;
+    if (now < it->second.retry_at) return Use::Skip;
+    it->second.retry_at = now + m_config.retry_site;
+    return Use::Retry;
 }
 
 void OpenVerifyLocator::NoteAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer) {
@@ -146,7 +145,12 @@ void OpenVerifyLocator::NoteAnswer(const std::string& rse, bool davs, OpenVerify
 
 size_t OpenVerifyLocator::Ask(const std::shared_ptr<Wave>& wave, const Sites& sites, const std::string& path, bool davs,
                               const std::function<bool(const OpenVerifySite&)>& wanted) {
-    std::vector<std::pair<const OpenVerifySite*, std::string>> targets;
+    struct Target {
+        const OpenVerifySite* site;
+        std::string pfn;
+        bool retry;
+    };
+    std::vector<Target> targets;
     for (const auto& site : sites) {
         const auto& protocol = site.Protocol(davs);
         if (!protocol || !wanted(site)) continue;
@@ -160,26 +164,34 @@ size_t OpenVerifyLocator::Ask(const std::shared_ptr<Wave>& wave, const Sites& si
             wave->no_path.push_back(site.rse);
             continue;
         }
-        if (!Usable(site.rse, davs)) {
+        const auto use = HowToUse(site.rse, davs);
+        if (use != Use::Ask) {
             std::lock_guard<std::mutex> lock(wave->mutex);
             if (!Contains(wave->skipped, site.rse)) wave->skipped.push_back(site.rse);
-            continue;
         }
-        targets.emplace_back(&site, std::move(pfn));
+        if (use != Use::Skip) targets.push_back({&site, std::move(pfn), use == Use::Retry});
     }
     {
         std::lock_guard<std::mutex> lock(wave->mutex);
-        wave->pending += targets.size();
-        for (const auto& target : targets) wave->asked.push_back(target.first->rse);
+        for (const auto& target : targets) {
+            if (target.retry) continue;
+            ++wave->pending;
+            wave->asked.push_back(target.site->rse);
+        }
     }
-    for (const auto& [site, pfn] : targets) {
+    for (const auto& [site, pfn, retry] : targets) {
         // A redirector has no answer for a missing file. That says nothing about its health.
         const bool redirector = !davs && site->root_is_redirector;
         // Can be called after the search has ended. The owner destroys the prober before the locator.
-        m_prober.Stat(pfn, davs, [this, wave, davs, redirector, rse = site->rse](OpenVerifyStatAnswer answer) {
+        m_prober.Stat(pfn, davs, [this, wave, davs, redirector, retry, rse = site->rse](OpenVerifyStatAnswer answer) {
             if (!redirector) NoteAnswer(rse, davs, answer);
             std::lock_guard<std::mutex> lock(wave->mutex);
-            --wave->pending;
+            if (!retry) {
+                --wave->pending;
+            } else if (answer != OpenVerifyStatAnswer::Unknown) {
+                std::erase(wave->skipped, rse);
+                wave->asked.push_back(rse);
+            }
             if (answer == OpenVerifyStatAnswer::Found) wave->found.push_back(rse);
             if (answer == OpenVerifyStatAnswer::Directory) {
                 wave->found.push_back(rse);
@@ -290,14 +302,15 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
         return result;
     }
 
-    // Without a stat or a checked directory, nothing is known about the file.
-    if (!checked && !result.stats) return result;
     {
         std::lock_guard<std::mutex> lock(wave->mutex);
+        // Without a stat or a checked directory, nothing is known about the file. A test of a site that was left
+        // out only counts if the site answers.
+        if (!checked && wave->asked.empty()) return result;
         result.skipped = wave->skipped;
     }
     // Sites that were left out do not make the result unknown, because some site is nearly always down. They are
-    // in `skipped`, and Usable() asks them all when it is more than half of them.
+    // in `skipped`, and HowToUse() asks them all when it is more than half of them.
     bool only_redirector = checked && checked->only_redirector;
     result.status = unclear.empty() && !only_redirector ? Status::Absent : Status::Unknown;
     if (!checked) {

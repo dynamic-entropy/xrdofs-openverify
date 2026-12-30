@@ -297,9 +297,10 @@ How it works:
   directory at every site tells where later files of that directory can be (5 minutes).
 - Redirectors never say that a file is missing. If only a redirector has the directory, the file is "unknown".
 - "Absent" needs a clear answer from every site that was asked. Refusals, timeouts and other errors are
-  "unknown". A site that fails to answer 5 times in a row is left out for 10 minutes. A refusal (HTTP 401 or 403,
-  or "not authorized" from XRootD) does not count for that, because the site can still serve other paths. If more
-  than half of the sites are left out, all are asked again, because the problem is then probably on this host.
+  "unknown". A site that fails to answer 5 times in a row is left out until it answers again. One stat a minute
+  tests it, and the search does not wait for that answer. A refusal (HTTP 401 or 403, or "not authorized" from
+  XRootD) does not count as a failure, because the site can still serve other paths. If more than half of the
+  sites are left out, all are asked again, because the problem is then probably on this host.
 
 In live mode:
 

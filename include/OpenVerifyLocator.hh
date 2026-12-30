@@ -83,7 +83,7 @@ struct OpenVerifyLocatorConfig {
     std::chrono::seconds directory_ttl{24 * 3600};
     std::chrono::seconds missing_directory_ttl{300};
     int max_unknown{5};  // consecutive stats without an answer before a site is left out
-    std::chrono::milliseconds retry_site{600000};
+    std::chrono::milliseconds retry_site{60000};  // between the stats that test such a site again
     size_t max_files{500000};
     size_t max_directories{50000};
 };
@@ -167,8 +167,9 @@ class OpenVerifyLocator {
                const std::function<bool(const OpenVerifySite&)>& wanted);
     // Active and all endpoints for a protocol. The caller holds m_mutex.
     std::pair<size_t, size_t> CountSites(bool davs) const;
-    // False for a site that is left out, unless most sites are.
-    bool Usable(const std::string& rse, bool davs);
+    // Retry: the site is left out, but one stat tests it again. The search does not wait for the answer.
+    enum class Use { Ask, Retry, Skip };
+    Use HowToUse(const std::string& rse, bool davs);
     void NoteAnswer(const std::string& rse, bool davs, OpenVerifyStatAnswer answer);
     // The caller holds m_mutex.
     std::optional<OpenVerifyLocation> CachedLocked(const OpenVerifyLocateRequest& request, Clock::time_point now);
