@@ -1,8 +1,12 @@
 #include "OpenVerifyLocateService.hh"
 
+#include <unistd.h>
+
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <nlohmann/json.hpp>
 
 #include "OpenVerifyAudit.hh"
@@ -90,6 +94,9 @@ std::unique_ptr<OpenVerifyLocateService> OpenVerifyLocateService::FromEnv(XrdSys
         Env("XRD_OPENVERIFY_LOCATE_PREFIX", live ? "/store" : "/store/user,/store/group,/store/unmerged");
     config.prefixes = OpenVerifyRucioParseIgnorePrefixes(prefixes);
     config.redirectors = SplitCommas(Env("XRD_OPENVERIFY_LOCATE_REDIRECTORS", "xrootd-cms.infn.it"));
+    // Set by systemd (StateDirectory). The folder stays after a reboot.
+    const std::string state = Env("STATE_DIRECTORY", "");
+    if (!state.empty()) config.sites_path = state.substr(0, state.find(':')) + "/openverify-sites.json";
     config.workers = PositiveEnv("XRD_OPENVERIFY_LOCATE_WORKERS", live ? 64 : 8, 256);
     config.timeout_seconds = PositiveEnv("XRD_OPENVERIFY_LOCATE_TIMEOUT", 5, 300);
     // The same settings as for the read checks, but another instance.
@@ -100,7 +107,9 @@ std::unique_ptr<OpenVerifyLocateService> OpenVerifyLocateService::FromEnv(XrdSys
                                 " timeout=" + std::to_string(config.timeout_seconds);
     log.Emsg(" INFO", message.c_str());
     auto prober = OpenVerifyMakeStatProber(std::move(credentials), config.timeout_seconds);
-    return std::make_unique<OpenVerifyLocateService>(log, metrics, &rucio, std::move(prober), std::move(config));
+    return std::make_unique<OpenVerifyLocateService>(
+        log, metrics, [&rucio](const std::string& path) { return rucio.Get(path); }, std::move(prober),
+        std::move(config));
 }
 
 struct OpenVerifyLocateService::Search {
@@ -115,9 +124,13 @@ struct OpenVerifyLocateService::Search {
     std::vector<Job> comparisons;
 };
 
-OpenVerifyLocateService::OpenVerifyLocateService(XrdSysError& log, OpenVerifyMetrics& metrics, OpenVerifyRucio* rucio,
+OpenVerifyLocateService::OpenVerifyLocateService(XrdSysError& log, OpenVerifyMetrics& metrics, RucioGet rucio,
                                                  std::unique_ptr<OpenVerifyStatProber> prober, Config config)
-    : m_log(log), m_metrics(metrics), m_rucio(rucio), m_config(std::move(config)), m_prober(std::move(prober)) {
+    : m_log(log),
+      m_metrics(metrics),
+      m_rucio(std::move(rucio)),
+      m_config(std::move(config)),
+      m_prober(std::move(prober)) {
     OpenVerifyLocatorConfig locator;
     locator.timeout = std::chrono::seconds(m_config.timeout_seconds);
     locator.health = m_config.health;
@@ -129,6 +142,7 @@ OpenVerifyLocateService::OpenVerifyLocateService(XrdSysError& log, OpenVerifyMet
         std::lock_guard<std::mutex> lock(m_mutex);
         UpdateQueue();
     }
+    if (m_rucio) LoadSites();
     if (m_rucio) m_threads.emplace_back([this] { RefreshLoop(); });
     for (size_t i = 0; i < m_config.workers; ++i) m_threads.emplace_back([this] { Work(); });
 }
@@ -445,25 +459,60 @@ void OpenVerifyLocateService::RefreshLoop() {
     }
 }
 
+void OpenVerifyLocateService::LoadSites() {
+    std::ifstream in(m_config.sites_path);
+    if (!in) return;
+    const auto saved = nlohmann::json::parse(in, nullptr, false);
+    std::vector<OpenVerifySite> sites;
+    if (saved.is_object()) {
+        for (const auto& [name, reply] : saved.items()) {
+            if (!reply.is_string()) continue;
+            auto site = OpenVerifyParseSite(reply.get<std::string>(), m_config.redirectors);
+            if (!site) continue;
+            sites.push_back(std::move(*site));
+            m_replies.emplace(name, reply.get<std::string>());
+        }
+    }
+    const std::string message =
+        "openverify locate: " + std::to_string(sites.size()) + " sites from " + m_config.sites_path;
+    m_log.Emsg(sites.empty() ? " WARN" : " INFO", message.c_str());
+    if (!sites.empty()) SetSites(std::move(sites));
+}
+
+void OpenVerifyLocateService::SaveSites() {
+    if (m_config.sites_path.empty()) return;
+    // Instances of XRootD can share the folder, so each one writes its own temporary file.
+    const std::string temporary = m_config.sites_path + "." + std::to_string(getpid());
+    std::ofstream out(temporary, std::ios::trunc);
+    out << nlohmann::json(m_replies).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    out.close();
+    if (out && std::rename(temporary.c_str(), m_config.sites_path.c_str()) == 0) return;
+    std::remove(temporary.c_str());
+    m_log.Emsg(" WARN", "openverify locate: cannot save the sites to", m_config.sites_path.c_str());
+}
+
 std::chrono::seconds OpenVerifyLocateService::Refresh() {
-    const auto list = m_rucio->Get("/rses/");
+    const auto list = m_rucio("/rses/");
     const auto names = list ? OpenVerifySiteNames(*list) : std::vector<std::string>{};
     std::vector<OpenVerifySite> sites;
+    std::map<std::string, std::string> replies;
     size_t failed = 0;
     for (const auto& name : names) {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             if (m_stop) return kRefreshRetry;
         }
-        if (const auto body = m_rucio->Get("/rses/" + name)) {
-            if (auto site = OpenVerifyParseSite(*body, m_config.redirectors)) sites.push_back(std::move(*site));
-            continue;
+        auto body = m_rucio("/rses/" + name);
+        if (!body) {
+            ++failed;
+            const auto old = m_replies.find(name);
+            if (old == m_replies.end()) continue;
+            body = old->second;
         }
-        ++failed;
-        // Keep the last good entry.
-        for (const auto& old : m_known_sites) {
-            if (old.rse == name) sites.push_back(old);
-        }
+        auto site = OpenVerifyParseSite(*body, m_config.redirectors);
+        if (!site) continue;
+        sites.push_back(std::move(*site));
+        replies.emplace(name, std::move(*body));
     }
     if (sites.empty()) {
         m_log.Emsg(" WARN", "openverify locate: no sites from Rucio; keeping the previous list");
@@ -472,8 +521,9 @@ std::chrono::seconds OpenVerifyLocateService::Refresh() {
     const std::string message =
         "openverify locate: " + std::to_string(sites.size()) + " sites, " + std::to_string(failed) + " not refreshed";
     m_log.Emsg(failed ? " WARN" : " INFO", message.c_str());
-    m_known_sites = sites;
+    m_replies = std::move(replies);
     SetSites(std::move(sites));
+    SaveSites();
     if (failed) return kRefreshPartial;
     return kRefreshInterval;
 }

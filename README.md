@@ -287,6 +287,8 @@ XRD_OPENVERIFY_LOCATE=shadow   # or live
 How it works:
 
 - Every hour it reads the disk RSEs and their WAN read endpoints from Rucio. It computes the PFNs itself.
+  It saves the list in `$STATE_DIRECTORY/openverify-sites.json` (`/var/lib/xrootd` with the systemd units of XRootD),
+  so that it also works after a restart while Rucio is down (0.6.2+). Without `STATE_DIRECTORY` nothing is saved.
 - It sends stats in the protocol of the client: XRootD stats for root, HEAD requests for HTTP. They use
   `XRD_OPENVERIFY_CERT` and `XRD_OPENVERIFY_KEY`, or else `X509_USER_PROXY`, and never a client token. That
   identity needs read access to the user areas of the sites.

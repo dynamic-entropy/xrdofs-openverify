@@ -5,8 +5,10 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -41,6 +43,8 @@ class OpenVerifyLocateService {
     struct Config {
         std::vector<std::string> prefixes;
         std::vector<std::string> redirectors;
+        // Keeps the list of sites for a start while Rucio is down. Empty: not saved.
+        std::string sites_path;
         size_t workers{8};
         int timeout_seconds{5};
         OpenVerifyHostReliability::Config health{.failsafe_max_sites = 0};  // of the sites, see OpenVerifyLocator
@@ -60,8 +64,10 @@ class OpenVerifyLocateService {
                                                             OpenVerifyRucio& rucio,
                                                             OpenVerifyStatCredentials credentials);
 
+    // Returns the reply of Rucio to a GET request, or nothing if it failed.
+    using RucioGet = std::function<std::optional<std::string>(const std::string& path)>;
     // `rucio` null: the sites come from SetSites (tests).
-    OpenVerifyLocateService(XrdSysError& log, OpenVerifyMetrics& metrics, OpenVerifyRucio* rucio,
+    OpenVerifyLocateService(XrdSysError& log, OpenVerifyMetrics& metrics, RucioGet rucio,
                             std::unique_ptr<OpenVerifyStatProber> prober, Config config);
     ~OpenVerifyLocateService();
 
@@ -131,11 +137,13 @@ class OpenVerifyLocateService {
     void RefreshLoop();
     // Returns the time until the next refresh.
     std::chrono::seconds Refresh();
+    void LoadSites();
+    void SaveSites();
     void WriteDisagreement(const Job& job, const OpenVerifyLocation& found, const char* site);
 
     XrdSysError& m_log;
     OpenVerifyMetrics& m_metrics;
-    OpenVerifyRucio* m_rucio;
+    const RucioGet m_rucio;
     const Config m_config;
     std::atomic<bool> m_closing{false};  // the prober is being destroyed
     std::mutex m_sites_mutex;            // keeps the updates of the site metrics in order
@@ -157,6 +165,7 @@ class OpenVerifyLocateService {
     std::unordered_map<std::string, size_t> m_running_in;
     size_t m_running{0};
     bool m_stop{false};
-    std::vector<OpenVerifySite> m_known_sites;  // only used by the refresh thread
+    // The last good reply of Rucio for each RSE. Only used by the constructor and the refresh thread.
+    std::map<std::string, std::string> m_replies;
     std::vector<std::thread> m_threads;
 };

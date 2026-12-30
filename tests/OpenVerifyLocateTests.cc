@@ -689,6 +689,74 @@ void Test_ShadowStopsWithPendingStats(const std::string& dir) {
            "the end of the prober is not a failure of the sites");
 }
 
+// A start while Rucio is down uses the sites that an earlier run saved.
+void Test_SitesAreSaved(const std::string& dir) {
+    XrdSysLogger logger;
+    XrdSysError log(&logger, "test");
+    const auto reply = [](const std::string& name) {
+        return "{\"rse\":\"" + name + "\",\"protocols\":[{\"scheme\":\"root\",\"hostname\":\"" + name +
+               "\",\"port\":1094,\"prefix\":\"/\",\"domains\":{\"wan\":{\"read\":1}}}]}";
+    };
+    OpenVerifyLocateService::Config config;
+    config.prefixes = {"/store/user"};
+    config.workers = 1;
+    config.sites_path = dir + "/sites.json";
+    // Starts a service, waits for `asked` requests to Rucio, and returns the sites in the metrics after its end.
+    const auto run = [&](size_t asked, const OpenVerifyLocateService::RucioGet& rucio) {
+        OpenVerifyMetrics metrics;
+        std::atomic<size_t> requests{0};
+        {
+            OpenVerifyLocateService shadow(
+                log, metrics,
+                [&](const std::string& path) {
+                    auto answer = rucio(path);
+                    ++requests;
+                    return answer;
+                },
+                std::make_unique<FakeProber>(), config);
+            for (int i = 0; requests < asked && i < 10000; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        metrics.FlushNow();
+        const auto prom = ReadFile(dir + "/metrics.prom");
+        std::string sites;
+        for (const std::string name : {"A", "B"}) {
+            if (prom.find("locator_site_health{protocol=\"root\",rse=\"" + name + "\"") != std::string::npos)
+                sites += name;
+        }
+        return sites;
+    };
+    const std::string list = "{\"rse\":\"A\",\"rse_type\":\"DISK\"}\n{\"rse\":\"B\",\"rse_type\":\"DISK\"}\n";
+    const auto down = [](const std::string&) { return std::optional<std::string>(); };
+    Expect(run(1, down).empty(), "no sites without Rucio and without a file");
+    Expect(run(3,
+               [&](const std::string& path) {
+                   return std::optional(path == "/rses/" ? list : reply(path.substr(6)));
+               }) == "AB",
+           "sites from Rucio");
+    Expect(run(1, down) == "AB", "saved sites while Rucio is down");
+    Expect(run(3,
+               [&](const std::string& path) {
+                   return path == "/rses/"    ? std::optional(list)
+                          : path == "/rses/A" ? std::optional(reply("A"))
+                                              : std::nullopt;
+               }) == "AB",
+           "the saved entry of a site that Rucio does not return");
+    Expect(run(2,
+               [&](const std::string& path) {
+                   return std::optional(path == "/rses/" ? list.substr(0, list.find('\n')) : reply("A"));
+               }) == "A",
+           "a site that Rucio no longer lists is removed");
+    Expect(run(1, down) == "A", "it is also removed from the file");
+    std::ofstream(config.sites_path) << "{\"A\":";
+    Expect(run(1, down).empty(), "a broken file is ignored");
+    size_t files = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        files += entry.path().filename().string().starts_with("sites.json");
+    }
+    Expect(files == 1, "no temporary file is left");
+}
+
 void Test_ShadowIsOffByDefault() {
     XrdSysLogger logger;
     XrdSysError log(&logger, "test");
@@ -764,6 +832,7 @@ int main() {
     Test_Shadow(base);
     Test_ShadowStopsWithAFullQueue();
     Test_ShadowStopsWithPendingStats(base);
+    Test_SitesAreSaved(base);
     Test_ShadowIsOffByDefault();
     Test_ProbersReportUnreachableSites();
     std::filesystem::remove_all(base);
