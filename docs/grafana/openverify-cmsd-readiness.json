@@ -48,7 +48,20 @@
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
   "id": null,
-  "links": [],
+  "links": [
+    {
+      "title": "Locator",
+      "type": "link",
+      "icon": "dashboard",
+      "url": "/d/openverify-locator",
+      "tags": [],
+      "tooltip": "",
+      "asDropdown": false,
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false
+    }
+  ],
   "panels": [
     {
       "type": "row",
@@ -1922,7 +1935,7 @@
     {
       "type": "row",
       "id": 907,
-      "title": "07   Locator  ·  Finding files without CMSD",
+      "title": "07   Locator  ·  Can it replace CMSD  ·  Details in the Locator dashboard",
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -1937,7 +1950,7 @@
       "id": 50,
       "gridPos": {
         "h": 4,
-        "w": 5,
+        "w": 12,
         "x": 0,
         "y": 87
       },
@@ -1989,181 +2002,15 @@
     },
     {
       "type": "stat",
-      "title": "Found only by the locator",
-      "id": 51,
-      "gridPos": {
-        "h": 4,
-        "w": 5,
-        "x": 5,
-        "y": 87
-      },
-      "description": "Lookups where CMSD had no server for the file or returned an error, and the locator found it. HTTP clients are not counted, because CMSD is not asked for them.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A",
-          "expr": "sum(increase(xrootd_openverify_locator_lookups_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",cmsd=\"missing\",locator=\"found\"}[$__range]))",
-          "legendFormat": "",
-          "editorMode": "code",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "min": 0,
-          "noValue": "No data",
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "decimals": 0
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "stat",
-      "title": "Stats per lookup",
-      "id": 52,
-      "gridPos": {
-        "h": 4,
-        "w": 5,
-        "x": 10,
-        "y": 87
-      },
-      "description": "Average number of stats sent to sites for one lookup. Asking every site each time would be about 75. Falls as the caches fill after a restart.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A",
-          "expr": "sum(increase(xrootd_openverify_locator_stats_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__range])) / (sum(increase(xrootd_openverify_locator_lookups_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__range])) > 0)",
-          "legendFormat": "",
-          "editorMode": "code",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "min": 0,
-          "noValue": "No data",
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "decimals": 2
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "stat",
-      "title": "Same server or site domain",
-      "id": 53,
-      "gridPos": {
-        "h": 4,
-        "w": 5,
-        "x": 15,
-        "y": 87
-      },
-      "description": "Files that both found, where the locator endpoint and the CMSD data server share the host or the domain. The rest can be a copy at another site, or a site with servers in several domains. All protocols.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A",
-          "expr": "100 * sum(increase(xrootd_openverify_locator_site_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result=~\"overlap|same_domain\"}[$__range])) / (sum(increase(xrootd_openverify_locator_site_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result!=\"unknown\"}[$__range])) > 0)",
-          "legendFormat": "",
-          "editorMode": "code",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent",
-          "min": 0,
-          "noValue": "No data",
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "max": 100,
-          "decimals": 2
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "stat",
       "title": "Dropped lookups",
       "id": 54,
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 20,
+        "w": 12,
+        "x": 12,
         "y": 87
       },
-      "description": "Lookups skipped because the queue was full or too slow. They are missing from the other panels. If this grows, raise XRD_OPENVERIFY_LOCATE_WORKERS. All protocols.",
+      "description": "Lookups skipped because the queue was full or too slow. They are missing from the other locator panels. If this grows, raise XRD_OPENVERIFY_LOCATE_WORKERS. All protocols.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2287,362 +2134,13 @@
     },
     {
       "type": "timeseries",
-      "title": "Files found by the locator, by the answer of CMSD",
-      "id": 56,
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 12,
-        "y": 91
-      },
-      "description": "not_asked: CMSD was not needed for a file that the live locator found, or the client uses HTTP and never goes to CMSD. stall: CMSD told the client to wait. missing: CMSD had no server.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A",
-          "expr": "sum by (cmsd)(rate(xrootd_openverify_locator_lookups_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\",locator=\"found\"}[$__rate_interval]))",
-          "legendFormat": "{{cmsd}}",
-          "editorMode": "code",
-          "instant": false,
-          "range": true
-        }
-      ],
-      "options": {
-        "legend": {
-          "showLegend": true,
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "min": 0,
-          "noValue": "No data",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Step that settled the lookup",
-      "id": 57,
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 0,
-        "y": 100
-      },
-      "description": "file_cache needs no stat. directory and hint ask the known sites. broadcast asks every site. redirector is a regional redirector, asked last.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A",
-          "expr": "sum by (via)(rate(xrootd_openverify_locator_via_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
-          "legendFormat": "{{via}}",
-          "editorMode": "code",
-          "instant": false,
-          "range": true
-        }
-      ],
-      "options": {
-        "legend": {
-          "showLegend": true,
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "min": 0,
-          "noValue": "No data",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Stats sent to sites",
-      "id": 58,
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 12,
-        "y": 100
-      },
-      "description": "Load that the locator puts on the sites. Broadcasts are counted once each, not per site.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A",
-          "expr": "sum by (protocol)(rate(xrootd_openverify_locator_stats_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
-          "legendFormat": "stats {{protocol}}",
-          "editorMode": "code",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "B",
-          "expr": "sum by (target)(rate(xrootd_openverify_locator_broadcasts_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
-          "legendFormat": "broadcasts for a {{target}}",
-          "editorMode": "code",
-          "instant": false,
-          "range": true
-        }
-      ],
-      "options": {
-        "legend": {
-          "showLegend": true,
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "min": 0,
-          "noValue": "No data",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Time of a lookup",
-      "id": 59,
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 0,
-        "y": 109
-      },
-      "description": "Only lookups that sent stats. Files that no site has take longest, because every site must answer. All protocols.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le)(rate(xrootd_openverify_locator_seconds_bucket{instance=~\"$target\",xrootd_instance=~\"$daemon\"}[$__rate_interval])))",
-          "legendFormat": "median",
-          "editorMode": "code",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le)(rate(xrootd_openverify_locator_seconds_bucket{instance=~\"$target\",xrootd_instance=~\"$daemon\"}[$__rate_interval])))",
-          "legendFormat": "95%",
-          "editorMode": "code",
-          "instant": false,
-          "range": true
-        }
-      ],
-      "options": {
-        "legend": {
-          "showLegend": true,
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "min": 0,
-          "noValue": "No data",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Sites that can be asked",
-      "id": 60,
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 12,
-        "y": 109
-      },
-      "description": "A site that fails to answer 5 times in a row is left out until it answers again. It is tested once a minute. Refusals do not count. No data means that the locator is off or has no list of sites from Rucio.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A",
-          "expr": "min by (protocol)(xrootd_openverify_locator_sites{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"})",
-          "legendFormat": "{{protocol}}",
-          "editorMode": "code",
-          "instant": false,
-          "range": true
-        }
-      ],
-      "options": {
-        "legend": {
-          "showLegend": true,
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "min": 0,
-          "noValue": "No data",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
       "title": "Files that still need CMSD",
       "id": 61,
       "gridPos": {
         "h": 9,
         "w": 12,
-        "x": 0,
-        "y": 118
+        "x": 12,
+        "y": 91
       },
       "description": "Files that CMSD found and the locator did not, by namespace and the result of the Rucio lookup. This must reach zero before CMSD can go.",
       "datasource": {
@@ -2658,83 +2156,6 @@
           "refId": "A",
           "expr": "sum by (namespace, reason)(rate(xrootd_openverify_locator_missed_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",protocol=~\"$protocol\"}[$__rate_interval]))",
           "legendFormat": "{{namespace}} {{reason}}",
-          "editorMode": "code",
-          "instant": false,
-          "range": true
-        }
-      ],
-      "options": {
-        "legend": {
-          "showLegend": true,
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "mean"
-          ],
-          "sortBy": "Mean",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "min": 0,
-          "noValue": "No data",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Live mode: opens answered by the locator",
-      "id": 62,
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 12,
-        "y": 118
-      },
-      "description": "wait = the client was told to come back while the search runs. One open can wait several times. No data or zero in shadow mode. All protocols.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A",
-          "expr": "sum(rate(xrootd_openverify_open_outcome_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"locator_verified|locator_cache|locator_unverified\"}[$__rate_interval]))",
-          "legendFormat": "sent to a site",
-          "editorMode": "code",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "B",
-          "expr": "sum(rate(xrootd_openverify_open_outcome_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=\"locator_wait\"}[$__rate_interval]))",
-          "legendFormat": "wait",
           "editorMode": "code",
           "instant": false,
           "range": true
@@ -2886,7 +2307,7 @@
   "timezone": "",
   "title": "OpenVerify · CMSD retirement readiness",
   "uid": "openverify-cmsd-readiness",
-  "version": 7,
+  "version": 8,
   "weekStart": "",
   "description": "How much the redirector still needs cmsd. Requires OpenVerify 0.5.20 for shares and namespaces, and 0.6.0 for the locator. Counts include repeated opens of the same client. File names stay in the private audit and trace files."
 }

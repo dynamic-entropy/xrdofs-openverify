@@ -16,7 +16,8 @@ existing dashboard without that variable leaves `${DS_PROMETHEUS}` as a literal 
 |------|----------|
 | [`docs/grafana/openverify-developer.json`](grafana/openverify-developer.json) | Plugin internals: result cache, check queue, timing, Rucio connections |
 | [`docs/grafana/openverify-cms-ops.json`](grafana/openverify-cms-ops.json) | CMS ops: where each open was sent, whether that was checked, and which sites fail |
-| [`docs/grafana/openverify-cmsd-readiness.json`](grafana/openverify-cmsd-readiness.json) | CMSD retirement readiness (0.5.20+): dependency and its trend, why cmsd was asked, requests other than read opens, bypassed paths, audit writes and the shadow locator (0.6.0+) |
+| [`docs/grafana/openverify-cmsd-readiness.json`](grafana/openverify-cmsd-readiness.json) | CMSD retirement readiness (0.5.20+): dependency and its trend, why cmsd was asked, requests other than read opens, bypassed paths, audit writes and whether the locator can replace cmsd (0.6.0+) |
+| [`docs/grafana/openverify-locator.json`](grafana/openverify-locator.json) | Locator (0.6.0+, some panels 0.6.1+): share of files found, requests, results, speed, sites, workers and live mode |
 
 For **CMSD retirement readiness**, select the scrape target and XRootD instance.
 The protocol filter applies to the routing panels. The rows on other requests,

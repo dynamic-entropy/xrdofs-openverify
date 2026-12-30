@@ -787,8 +787,8 @@
   },
   "timepicker": {},
   "timezone": "browser",
-  "title": "OpenVerify \u2014 Developer",
+  "title": "OpenVerify · Developer",
   "uid": "openverify-developer",
-  "version": 2,
+  "version": 3,
   "description": "Plugin internals: result cache, check queue, timing and Rucio connections. Checks and failures by site are on the CMS XRootD OpenVerify dashboard."
 }
