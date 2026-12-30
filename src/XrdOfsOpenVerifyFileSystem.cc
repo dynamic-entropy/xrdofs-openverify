@@ -269,17 +269,29 @@ bool OpenVerifyFileSystem::RucioOnly(const XrdSecEntity* client) const {
 
 int OpenVerifyFileSystem::LocateForHttp(OpenVerifyRequest request, const char* path, XrdOucErrInfo& eInfo,
                                         const XrdSecEntity* client, const char* opaque) {
-    int rc = SFS_ERROR;
-    std::unique_ptr<XrdSfsFile> native(m_next_sfs->newFile(eInfo));
-    if (native) {
-        const std::unique_ptr<OpenVerifyFile> file(Wrap(std::move(native)));
-        rc = file->Locate(path, client, opaque);
-    } else {
-        eInfo.setErrInfo(ENOMEM, "cannot create a file object");
+    const int rc = LocateCopy(request, path, eInfo, client, opaque);
+    if (rc == SFS_ERROR) {
+        m_metrics.RecordRequest(request, OpenVerifyRequestResult::HttpRefused,
+                                OpenVerifyUrl::CmsLfnFromPath(path ? path : ""));
     }
-    m_metrics.RecordRequest(
-        request, rc == SFS_REDIRECT ? OpenVerifyRequestResult::Rucio : OpenVerifyRequestResult::HttpRefused,
-        OpenVerifyUrl::CmsLfnFromPath(path ? path : ""));
+    return rc;
+}
+
+int OpenVerifyFileSystem::LocateCopy(OpenVerifyRequest request, const char* path, XrdOucErrInfo& eInfo,
+                                     const XrdSecEntity* client, const char* opaque) {
+    std::unique_ptr<XrdSfsFile> native(m_next_sfs->newFile(eInfo));
+    if (!native) {
+        eInfo.setErrInfo(ENOMEM, "cannot create a file object");
+        return SFS_ERROR;
+    }
+    const std::unique_ptr<OpenVerifyFile> file(Wrap(std::move(native)));
+    const int rc = file->Locate(path, client, opaque);
+    if (rc != SFS_ERROR) {
+        const auto result = rc != SFS_REDIRECT       ? OpenVerifyRequestResult::LocatorWait
+                            : file->FoundByLocator() ? OpenVerifyRequestResult::Locator
+                                                     : OpenVerifyRequestResult::Rucio;
+        m_metrics.RecordRequest(request, result, OpenVerifyUrl::CmsLfnFromPath(path ? path : ""));
+    }
     return rc;
 }
 
@@ -290,6 +302,12 @@ int OpenVerifyFileSystem::RefuseHttpWrite(const char* path, XrdOucErrInfo& eInfo
 int OpenVerifyFileSystem::stat(const char* Name, struct stat* buf, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                                const char* opaque) {
     if (RucioOnly(client)) return LocateForHttp(OpenVerifyRequest::Stat, Name, eInfo, client, opaque);
+    // The locator covers no path in observe mode. A directory or a file that is not found goes to cmsd.
+    if (!m_observe && m_locate && m_locate->Covers(OpenVerifyUrl::CmsLfnFromPath(Name ? Name : ""))) {
+        const int found = LocateCopy(OpenVerifyRequest::Stat, Name, eInfo, client, opaque);
+        if (found != SFS_ERROR) return found;
+        eInfo.setErrInfo(0, "");
+    }
     const int rc = m_next_sfs->stat(Name, buf, eInfo, client, opaque);
     return Count(OpenVerifyRequest::Stat, Name, rc, eInfo);
 }

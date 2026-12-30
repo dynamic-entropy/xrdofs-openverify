@@ -145,17 +145,22 @@ void LogOpenVerifyFail(XrdSysError& log, const char* source, const std::string& 
     log.Emsg(" DEBUG", "openverify_fail", msg.c_str());
 }
 
+constexpr int kLocatorRetrySeconds = 2;
+constexpr int kMaxLocatorSites = 3;
+
 // XRootD turns the error into the HTTP status.
-void SetHttpError(XrdOucErrInfo& err, OpenVerifyRucioLookupResult status, bool static_redirect) {
+void SetHttpError(XrdOucErrInfo& err, OpenVerifyRucioLookupResult status, bool static_redirect, bool search_failed) {
     using Result = OpenVerifyRucioLookupResult;
-    if (status == Result::Timeout || status == Result::Error || status == Result::AuthError) {
+    if (search_failed) {
+        err.setErrInfo(ETIMEDOUT, "the search for the file at the sites took too long");  // 504
+    } else if (status == Result::Timeout || status == Result::Error || status == Result::AuthError) {
         err.setErrInfo(ETIMEDOUT, "the Rucio lookup failed");  // 504
     } else if (status == Result::Ok) {
         err.setErrInfo(EHOSTUNREACH, "no copy of the file is available over HTTP");  // 502
     } else {
         // XRootD answers ENOENT with its static redirect to the AAA transit redirector, which
         // does not work over HTTP. No other error gives 404.
-        err.setErrInfo(static_redirect ? EHOSTUNREACH : ENOENT, "Rucio has no copy of the file for HTTP");
+        err.setErrInfo(static_redirect ? EHOSTUNREACH : ENOENT, "no copy of the file for HTTP was found");
     }
 }
 
@@ -232,6 +237,8 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     int rucio_sites_tried = 0;
     int cmsd_sites_tried = 0;
     bool accepted_from_rucio = false;
+    bool accepted_from_locator = false;
+    int locator_sites_tried = 0;
     bool accepted_from_xrootd = false;
     bool accepted_from_skip = false;
     // verified | cache | unverified. xrootd/skip ignore this (passthrough).
@@ -261,6 +268,13 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     const std::string http_scheme = ClientIsHttp(client) ? "https" : "";
     // Checks one copy at a site and points the client to it. Sets `accepted` if the client may use it.
     auto tryCopy = [&](const char* source, const std::string& hostStr, int portVal, const std::string& pfn) {
+        const bool from_rucio = std::strcmp(source, "rucio") == 0;
+        auto& added = from_rucio ? fallback.rucio_added : fallback.locator_added;
+        const auto accept = [&](const char* kind) {
+            accepted = true;
+            (from_rucio ? accepted_from_rucio : accepted_from_locator) = true;
+            accept_kind = kind;
+        };
         const std::string hostPort = portVal < 0 ? hostStr : hostStr + ":" + std::to_string(portVal);
         // Verify and redirect with the catalog PFN path (site prefix);
         // `pathStr` is only the sanitized inbound name for Rucio/cmsd.
@@ -285,7 +299,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 // the site EWMA. Quarantine only applies when we would actually probe.
                 if (m_host_reliability.AvoidSite(hostStr, portVal)) {
                     ++fallback.quarantined;
-                    addTried(hostPort, fallback.rucio_added);
+                    addTried(hostPort, added);
                     hop.Avoided("quarantine");
                     break;
                 }
@@ -318,33 +332,27 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
 
                 FinishVerifyHop(hop, verify_result);
                 if (verify_result.IsOK()) {
-                    accepted = true;
-                    accepted_from_rucio = true;
-                    accept_kind = "verified";
+                    accept("verified");
                     // Keep Rucio gateway redirect already in error (no DIRECT_SERVER rewrite).
                 } else if (IsQueueCapacityReject(verify_result)) {
                     // Global FIFO congestion: do not tried= / EWMA / negative-cache this site.
                     // Pass through the current Rucio redirect; attempt index stays this replica.
                     // Not a verified accept — disposition stays unverified.
-                    accepted = true;
-                    accepted_from_rucio = true;
-                    accept_kind = "unverified";
+                    accept("unverified");
                 } else {
                     ++fallback.failed;
-                    addTried(hostPort, fallback.rucio_added);
+                    addTried(hostPort, added);
                 }
                 break;
             }
             case OpenVerifyCache::Status::Positive:
                 hop.CacheHitPositive();
-                accepted = true;
-                accepted_from_rucio = true;
-                accept_kind = "cache";
+                accept("cache");
                 break;
             case OpenVerifyCache::Status::Negative:
                 ++fallback.negative_cache;
                 hop.CacheHitNegative(/*count_as_avoided=*/true);
-                addTried(hostPort, fallback.rucio_added);
+                addTried(hostPort, added);
                 break;
         }
     };
@@ -417,8 +425,47 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         }
     }
 
-    if (rucio_only && !accepted) SetHttpError(error, fallback.status, m_static_redirect.Applies(fileName, opaque));
-    if (m_locate_only) return accepted ? SFS_REDIRECT : SFS_ERROR;
+    // --- Locator (live mode) --------------------------------------------------
+    // Rucio does not know the file, has no copy that works, or did not answer.
+    OpenVerifyLocateService::Answer located;
+    const bool use_locator = !accepted && !m_observe && skip_reason.empty() && m_locate &&
+                             fallback.status != OpenVerifyRucioLookupResult::Disabled && m_locate->Covers(pathStr);
+    if (use_locator) {
+        using State = OpenVerifyLocateService::Answer::State;
+        // Not the sites that failed for this client, here or before.
+        std::unordered_set<std::string> failed;
+        const auto rejected = [&](const std::string& host, int port) {
+            const auto name = BracketIpv6Host(NormalizeHostForXrdCl(host));
+            return IsInTriedList(client_tried, name, port) || IsInTriedList(failed, name, port);
+        };
+        const auto deadline = m_locate->ClientDeadline();
+        while (!accepted && locator_sites_tried < kMaxLocatorSites) {
+            failed = ParseTriedHosts(("tried=" + tried_hosts).c_str());
+            located = m_locate->Find(pathStr, rucio_only, rejected, deadline);
+            if (located.state != State::Done || located.location.status != OpenVerifyLocation::Status::Found) break;
+            ++locator_sites_tried;
+            const auto host = BracketIpv6Host(NormalizeHostForXrdCl(located.location.host));
+            tryCopy("locator", host, located.location.port, located.location.pfn);
+            if (accepted) {
+                if (fallback.trace) fallback.gateway = host + ":" + std::to_string(located.location.port);
+            } else {
+                m_locate->Forget(pathStr, rucio_only);
+                located.location.status = OpenVerifyLocation::Status::Unknown;  // for the comparison with cmsd
+            }
+        }
+        if (located.state == State::Running) {
+            error.setErrInfo(0, "looking for the file at the sites");
+            rc = kLocatorRetrySeconds;
+        }
+    }
+    const bool locator_wait = use_locator && !accepted && rc > 0;
+    m_found_by_locator = accepted_from_locator;
+
+    if (rucio_only && !accepted && !locator_wait) {
+        const bool search_failed = use_locator && located.state != OpenVerifyLocateService::Answer::State::Done;
+        SetHttpError(error, fallback.status, m_static_redirect.Applies(fileName, opaque), search_failed);
+    }
+    if (m_locate_only) return accepted ? SFS_REDIRECT : locator_wait ? rc : SFS_ERROR;
 
     // --- cmsd fallback (base OFS) ---------------------------------------------
     // Fresh attempt budget for cmsd (Rucio failures still feed tried=).
@@ -431,19 +478,25 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     }
 
     auto noteTerminal = [&](OpenVerifyFinish finish) {
-        const OpenVerifyTerminal term = ClassifyOpenTerminal(finish, accepted_from_rucio, accepted_from_xrootd,
-                                                             accepted_from_skip, accept_kind, m_observe, retry_count,
-                                                             max_retries);
+        const OpenVerifyTerminal term =
+            ClassifyOpenTerminal(finish, accepted_from_rucio, accepted_from_xrootd, accepted_from_skip, accept_kind,
+                                 m_observe, retry_count, max_retries, accepted_from_locator);
         fallback.Finish(m_metrics, m_log, pathStr, term, cmsd_sites_tried, client, opaque);
         m_metrics.RecordOpenOutcome(term.outcome);
-        if (m_locate) {
+        if (use_locator) {
+            if (finish != OpenVerifyFinish::LocatorWait) {
+                m_locate->Compare(located, pathStr, rucio_only, fallback.status, term.outcome, fallback.gateway,
+                                  fallback.data_server);
+            }
+        } else if (m_locate) {
             m_locate->Submit(pathStr, rucio_only, fallback.status, term.outcome, fallback.gateway,
-                                    fallback.data_server);
+                             fallback.data_server);
         }
         if (term.record_retry_exhausted) m_metrics.RecordOpenRetryExhausted();
         if (term.record_location) m_metrics.RecordLocationSource(term.source, term.disposition);
         if (term.record_accept) {
             const int attempt = accepted_from_rucio                            ? rucio_sites_tried
+                                : accepted_from_locator                        ? locator_sites_tried
                                 : (accepted_from_xrootd || accepted_from_skip) ? 1
                                                                                : cmsd_sites_tried;
             m_metrics.RecordOpenAccepted(attempt, term.source, term.disposition);
@@ -451,6 +504,10 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         if (term.record_static_fallback) m_metrics.RecordStaticFallback("transit");
     };
 
+    if (locator_wait) {
+        noteTerminal(OpenVerifyFinish::LocatorWait);
+        return rc;
+    }
     if (rucio_only && !accepted) {
         noteTerminal(OpenVerifyFinish::HttpRefused);
         return SFS_ERROR;
@@ -647,7 +704,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         finish = OpenVerifyFinish::Stall;
     }
     noteTerminal(finish);
-    if (accepted && accepted_from_rucio) {
+    if (accepted && (accepted_from_rucio || accepted_from_locator)) {
         rc = SFS_REDIRECT;
     } else if (!accepted && !m_observe && rc == SFS_REDIRECT && retry_count >= max_retries) {
         std::string msg = std::string("path=") + pathStr + " last=" + HostPortFromErrInfo(error);

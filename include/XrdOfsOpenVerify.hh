@@ -136,7 +136,7 @@ class OpenVerifyFileSystem : public XrdSfsFileSystem {
 
     std::string m_ov_cert;
     std::string m_ov_key;
-    // Null unless XRD_OPENVERIFY_LOCATE=shadow. Last, because its threads use the members above.
+    // Null unless XRD_OPENVERIFY_LOCATE is shadow or live. Last, because its threads use the members above.
     std::unique_ptr<OpenVerifyLocateService> m_locate;
 
    private:
@@ -144,7 +144,11 @@ class OpenVerifyFileSystem : public XrdSfsFileSystem {
     OpenVerifyFile* Wrap(std::unique_ptr<XrdSfsFile> f);
     // HTTP does not work through AAA, so HTTP clients only get Rucio copies and cmsd is not asked.
     bool RucioOnly(const XrdSecEntity* client) const;
-    // Redirect a request about a file to a checked Rucio copy, or fail.
+    // Redirects to a checked copy from Rucio or the locator, or asks the client to come back. SFS_ERROR if
+    // there is none. Does not ask cmsd.
+    int LocateCopy(OpenVerifyRequest request, const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
+                   const char* opaque);
+    // The same for HTTP clients. Counts a failure as refused.
     int LocateForHttp(OpenVerifyRequest request, const char* path, XrdOucErrInfo& eInfo, const XrdSecEntity* client,
                       const char* opaque);
     // Refuse a request that changes a file or directory.
@@ -163,6 +167,8 @@ class OpenVerifyFile : public XrdSfsFile {
     // For HTTP clients: only looks for a checked Rucio copy. Returns SFS_REDIRECT with the target
     // in `error`, or SFS_ERROR if there is none. Does not count as an open.
     int Locate(const char* fileName, const XrdSecEntity* client, const char* opaque);
+    // True if the last Locate() was answered by the locator and not by Rucio.
+    bool FoundByLocator() const { return m_found_by_locator; }
 
     int close() override;
 
@@ -229,6 +235,7 @@ class OpenVerifyFile : public XrdSfsFile {
 
    private:
     bool m_locate_only{false};
+    bool m_found_by_locator{false};
 
     // On success, optionally fills final_host/final_port with the data server XrdCl reached.
     // On failure, optionally fills fail_stage (open / stat / vector_read / …).

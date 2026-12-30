@@ -251,6 +251,12 @@ add_test(NAME openverify_locate_tests COMMAND openverify_locate_tests)
 set_tests_properties(openverify_locate_tests PROPERTIES
     ENVIRONMENT "XRD_TIMEOUTRESOLUTION=1;XRD_CONNECTIONRETRY=1;XRD_CONNECTIONWINDOW=1")
 
+add_executable(openverify_live_tests tests/OpenVerifyLiveTests.cc)
+target_include_directories(openverify_live_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(openverify_live_tests PRIVATE XrdOfsOpenVerify XRootD::XrdUtils XRootD::XrdCl
+    XRootD::XrdServer nlohmann_json::nlohmann_json)
+add_test(NAME openverify_live_tests COMMAND openverify_live_tests)
+
 add_executable(openverify_audit_tests tests/OpenVerifyAuditTests.cc)
 target_include_directories(openverify_audit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(openverify_audit_tests PRIVATE XrdOfsOpenVerify XRootD::XrdUtils nlohmann_json::nlohmann_json)

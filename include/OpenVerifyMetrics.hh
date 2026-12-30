@@ -19,10 +19,11 @@
 
 class OpenVerifyHostReliability;
 
-// How open() finished. Stall is a cmsd SFS_STALL return. Redirect is SFS_REDIRECT with no accept.
+// How open() finished. Stall is a cmsd SFS_STALL return. LocatorWait asks the client to come back while
+// the locator still looks for the file; cmsd was not asked. Redirect is SFS_REDIRECT with no accept.
 // HttpRefused is an open by an HTTP client without a usable Rucio copy; cmsd was not asked.
 // Error / Ok / Other are the remaining non-accept returns (SFS_ERROR, SFS_OK, anything else).
-enum class OpenVerifyFinish : int { Stall, Accepted, Redirect, HttpRefused, Error, Ok, Other };
+enum class OpenVerifyFinish : int { Stall, LocatorWait, Accepted, Redirect, HttpRefused, Error, Ok, Other };
 
 // One open() produces exactly one of these. record_accept is false for unverified
 // pass-through (queue congestion, cleartext bearer, unparsed URL): the client still
@@ -41,7 +42,8 @@ struct OpenVerifyTerminal {
 // rucio/cmsd path. Null and any other string are unverified. from_xrootd / from_skip
 // ignore accept_kind (disposition passthrough).
 OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio, bool from_xrootd, bool from_skip,
-                                       const char* accept_kind, bool observe, int retry_count, int max_retries);
+                                        const char* accept_kind, bool observe, int retry_count, int max_retries,
+                                        bool from_locator = false);
 
 // What cmsd said about a file that OpenVerifyLocateService looks for. NotAsked is an HTTP client.
 enum class OpenVerifyCmsdAnswer : int { Found, Unverified, Stall, Missing, NotAsked, Other, Count };
@@ -61,10 +63,22 @@ enum class OpenVerifyRequest : int {
     OpenWrite,
     Count
 };
-// Rucio is a redirect to a checked Rucio copy, Redirect one that XRootD returned.
+// Rucio is a redirect to a checked Rucio copy, Locator one to a copy that the locator found. Redirect is
+// one that XRootD returned. LocatorWait asks the client to come back, because the locator still searches.
 // HttpRefused is an HTTP request that Rucio cannot answer; cmsd was not asked.
 // Enoent is separate from Error: XRootD may answer it with a static redirect.
-enum class OpenVerifyRequestResult : int { Rucio, HttpRefused, Redirect, Stall, Ok, Enoent, Error, Count };
+enum class OpenVerifyRequestResult : int {
+    Rucio,
+    Locator,
+    LocatorWait,
+    HttpRefused,
+    Redirect,
+    Stall,
+    Ok,
+    Enoent,
+    Error,
+    Count
+};
 
 // In-memory counters for OpenVerify cache / verify runs; optional text file mirror (Prometheus text format).
 //
@@ -241,19 +255,22 @@ class OpenVerifyMetrics {
     // unverified is a client redirect that did not pass verify or the positive cache.
     void RecordLocationSource(const std::string& source, const std::string& disposition);
     // Wall time of one Rucio list_replicas (cache miss).
-    // One background lookup of OpenVerifyLocateService. status and via index OpenVerifyLocation::Status and Via.
+    // One lookup of OpenVerifyLocateService. status and via index OpenVerifyLocation::Status and Via.
     struct LocateSample {
         bool davs{false};
-        OpenVerifyCmsdAnswer cmsd{OpenVerifyCmsdAnswer::Other};
         int status{0};
         int via{0};
         size_t stats{0};
         int file_broadcasts{0};
         int directory_broadcasts{0};
         double seconds{0};
-        const char* site{nullptr};  // from OpenVerifyCompareServer, if both found the file
     };
     void RecordLocate(const LocateSample& sample);
+    // What cmsd said about a file that the locator looked for, and why Rucio did not settle it.
+    void RecordLocateComparison(bool davs, OpenVerifyRucioLookupResult rucio, const std::string& lfn,
+                                OpenVerifyCmsdAnswer cmsd, int status);
+    // `result` is from OpenVerifyCompareServer, if both found the file.
+    void RecordLocateSite(const char* result);
     void RecordLocateDropped();
     void SetLocateSites(size_t root, size_t davs);
 
@@ -371,6 +388,7 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_cmsd_stall_seconds_sum{0};
     std::atomic<uint64_t> m_accepted_cmsd_verified[kMaxCmsdAcceptAttempts]{};
     std::atomic<uint64_t> m_accepted_cmsd_cache[kMaxCmsdAcceptAttempts]{};
+    std::atomic<uint64_t> m_accepted_locator[2][kMaxCmsdAcceptAttempts]{};  // verified, cache
     std::atomic<uint64_t> m_accepted_xrootd{0};
     std::atomic<uint64_t> m_accepted_skip{0};
     std::atomic<uint64_t> m_static_fallback_transit{0};
@@ -382,7 +400,7 @@ class OpenVerifyMetrics {
     static size_t NamespaceIndex(const std::string& lfn);
     std::atomic<uint64_t> m_requests[static_cast<int>(OpenVerifyRequest::Count)]
                                     [static_cast<int>(OpenVerifyRequestResult::Count)][std::size(kNamespaces)]{};
-    static constexpr const char* kRoutes[] = {"rucio", "cmsd", "ignored"};
+    static constexpr const char* kRoutes[] = {"rucio", "cmsd", "ignored", "locator"};
     std::atomic<uint64_t> m_checked[2][std::size(kRoutes)][std::size(kNamespaces)]{};
     std::atomic<uint64_t> m_unverified[2][std::size(kRoutes)][std::size(kNamespaces)]{};
     // Fixed label sets only. The first two outcomes are verified and cache recoveries.
@@ -417,6 +435,9 @@ class OpenVerifyMetrics {
     static constexpr const char* kLocateStatus[] = {"found", "absent", "unknown", "directory"};
     static constexpr const char* kLocateVia[] = {"file_cache", "directory", "hint", "broadcast", "redirector"};
     std::atomic<uint64_t> m_locate_answers[2][std::size(kCmsdAnswers)][std::size(kLocateStatus)]{};
+    // Files that cmsd found and the locator did not.
+    std::atomic<uint64_t> m_locate_missed[2][std::size(kFallbackReasons)][std::size(kNamespaces)]
+                                         [std::size(kLocateStatus)]{};
     std::atomic<uint64_t> m_locate_via[2][std::size(kLocateVia)][std::size(kLocateStatus)]{};
     std::atomic<uint64_t> m_locate_stats[2]{};
     std::atomic<uint64_t> m_locate_broadcasts[2][2]{};
@@ -430,9 +451,10 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_loc_cmsd_verified{0};
     std::atomic<uint64_t> m_loc_cmsd_cache{0};
     std::atomic<uint64_t> m_loc_cmsd_unverified{0};
+    std::atomic<uint64_t> m_loc_locator[3]{};  // verified, cache, unverified
     std::atomic<uint64_t> m_loc_xrootd_passthrough{0};
     std::atomic<uint64_t> m_loc_skip_passthrough{0};
-    static constexpr int kOpenOutcomeCount = 15;
+    static constexpr int kOpenOutcomeCount = 19;
     std::atomic<uint64_t> m_open_outcome[kOpenOutcomeCount]{};
     std::atomic<uint64_t> m_rucio_curl_tcp_reused{0};
     std::atomic<uint64_t> m_rucio_curl_tcp_new{0};
@@ -453,7 +475,7 @@ class OpenVerifyMetrics {
     DelayHistogram m_verify_rtt_failure;
     // Rucio list_replicas RTT (cache miss).
     DelayHistogram m_locate_rtt_rucio;
-    // Background lookups that sent at least one stat.
+    // Lookups that sent at least one stat.
     DelayHistogram m_locate_rtt_sites;
 
     mutable std::mutex m_failure_mtx;

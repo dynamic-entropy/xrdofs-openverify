@@ -59,14 +59,11 @@ const char* StatusName(OpenVerifyLocation::Status status) {
     }
 }
 
-// host:port of a PFN or of a host:port string.
+// Splits host:port.
 std::pair<std::string, int> Endpoint(const std::string& in) {
-    const auto scheme = in.find("://");
-    const auto start = scheme == std::string::npos ? 0 : scheme + 3;
-    const std::string authority = in.substr(start, in.find('/', start) - start);
-    const auto colon = authority.rfind(':');
-    if (colon == std::string::npos) return {authority, -1};
-    return {authority.substr(0, colon), std::atoi(authority.c_str() + colon + 1)};
+    const auto colon = in.rfind(':');
+    if (colon == std::string::npos) return {in, -1};
+    return {in.substr(0, colon), std::atoi(in.c_str() + colon + 1)};
 }
 
 }  // namespace
@@ -76,8 +73,9 @@ std::unique_ptr<OpenVerifyLocateService> OpenVerifyLocateService::FromEnv(XrdSys
                                                                           OpenVerifyStatCredentials credentials) {
     const std::string mode = Env("XRD_OPENVERIFY_LOCATE", "");
     if (mode.empty() || mode == "0") return nullptr;
-    if (mode != "shadow") {
-        log.Emsg(" WARN", "openverify locate: XRD_OPENVERIFY_LOCATE only supports \"shadow\"; ignoring", mode.c_str());
+    const bool live = mode == "live";
+    if (!live && mode != "shadow") {
+        log.Emsg(" WARN", "openverify locate: XRD_OPENVERIFY_LOCATE is \"shadow\" or \"live\"; ignoring", mode.c_str());
         return nullptr;
     }
     if (!rucio.Enabled()) {
@@ -85,18 +83,32 @@ std::unique_ptr<OpenVerifyLocateService> OpenVerifyLocateService::FromEnv(XrdSys
         return nullptr;
     }
     Config config;
-    const std::string prefixes = Env("XRD_OPENVERIFY_LOCATE_PREFIX", "/store/user,/store/group,/store/unmerged");
+    config.live = live;
+    const std::string prefixes =
+        Env("XRD_OPENVERIFY_LOCATE_PREFIX", live ? "/store" : "/store/user,/store/group,/store/unmerged");
     config.prefixes = OpenVerifyRucioParseIgnorePrefixes(prefixes);
     config.redirectors = SplitCommas(Env("XRD_OPENVERIFY_LOCATE_REDIRECTORS", "xrootd-cms.infn.it"));
-    config.workers = PositiveEnv("XRD_OPENVERIFY_LOCATE_WORKERS", 8, 256);
+    config.workers = PositiveEnv("XRD_OPENVERIFY_LOCATE_WORKERS", live ? 64 : 8, 256);
     config.timeout_seconds = PositiveEnv("XRD_OPENVERIFY_LOCATE_TIMEOUT", 10, 300);
-    const std::string message = "openverify locate shadow prefixes=" + prefixes +
+    const std::string message = "openverify locate " + mode + " prefixes=" + prefixes +
                                 " workers=" + std::to_string(config.workers) +
                                 " timeout=" + std::to_string(config.timeout_seconds);
     log.Emsg(" INFO", message.c_str());
     auto prober = OpenVerifyMakeStatProber(std::move(credentials), config.timeout_seconds);
     return std::make_unique<OpenVerifyLocateService>(log, metrics, &rucio, std::move(prober), std::move(config));
 }
+
+struct OpenVerifyLocateService::Search {
+    std::string key;
+    OpenVerifyLocateRequest request;
+    std::chrono::steady_clock::time_point start;
+    bool resumed{false};  // was parked
+    // Protected by m_mutex of the service.
+    bool done{false};
+    bool dropped{false};
+    OpenVerifyLocation result;
+    std::vector<Job> comparisons;
+};
 
 OpenVerifyLocateService::OpenVerifyLocateService(XrdSysError& log, OpenVerifyMetrics& metrics, OpenVerifyRucio* rucio,
                                                  std::unique_ptr<OpenVerifyStatProber> prober, Config config)
@@ -114,23 +126,160 @@ OpenVerifyLocateService::~OpenVerifyLocateService() {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_stop = true;
         m_queue.clear();
+        m_search_queue.clear();
+        m_parked.clear();
     }
     m_wake.notify_all();
+    m_settled.notify_all();
     for (auto& thread : m_threads) thread.join();
     m_prober.reset();  // late answers still use the locator
+}
+
+void OpenVerifyLocateService::SetSites(std::vector<OpenVerifySite> sites) {
+    if (m_config.live) {
+        // A redirector asks its sites through cmsd, and never says that a file is missing. The fallback to
+        // cmsd covers these sites.
+        for (auto& site : sites) {
+            if (!site.root_is_redirector) continue;
+            site.root.reset();
+            site.root_is_redirector = false;
+        }
+    }
+    m_locator->SetSites(std::move(sites));
+}
+
+bool OpenVerifyLocateService::Covers(const std::string& lfn) const {
+    return m_config.live && !OpenVerifyRucioMatchedIgnorePrefix(lfn, m_config.prefixes).empty() &&
+           OpenVerifyLocatablePath(lfn);
+}
+
+OpenVerifyLocateService::Answer OpenVerifyLocateService::Find(
+    const std::string& lfn, bool davs, const std::function<bool(const std::string& host, int port)>& rejected,
+    std::chrono::steady_clock::time_point deadline) {
+    using State = Answer::State;
+    OpenVerifyLocateRequest request{lfn, davs, m_locator->SitesWith(davs, rejected), false, {}};
+    if (const auto cached = m_locator->Cached(request)) {
+        RecordStats(davs, *cached, 0);
+        return {State::Done, *cached, nullptr};
+    }
+    std::string key = (davs ? "davs " : "root ") + lfn;
+    for (const auto& rse : request.exclude) key += " -" + rse;
+
+    Lock lock(m_mutex);
+    if (m_stop) return {};
+    auto& slot = m_searches[key];
+    if (!slot) {
+        if (m_search_queue.size() >= m_config.max_queue) {
+            m_searches.erase(key);
+            lock.unlock();
+            m_metrics.RecordLocateDropped();
+            return {};
+        }
+        slot = std::make_shared<Search>();
+        slot->key = key;
+        slot->request = std::move(request);
+        slot->start = std::chrono::steady_clock::now();
+        m_search_queue.push_back(slot);
+        m_wake.notify_all();
+    }
+    const auto search = slot;
+    const auto limit = search->start + (davs ? m_config.limit_http : m_config.limit_root);
+    m_settled.wait_until(lock, std::min(deadline, limit), [&] { return m_stop || search->done; });
+    if (search->dropped) return {};
+    if (search->done) return {State::Done, search->result, nullptr};
+    return {std::chrono::steady_clock::now() < limit ? State::Running : State::Late, {}, search};
+}
+
+void OpenVerifyLocateService::Compare(const Answer& answer, const std::string& lfn, bool davs,
+                                      OpenVerifyRucioLookupResult rucio, const std::string& outcome,
+                                      const std::string& cmsd_host, const std::string& data_server) {
+    Job job{lfn, davs, rucio, CmsdAnswer(outcome), cmsd_host, data_server};
+    auto result = answer.location;
+    if (answer.search) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!answer.search->done) {
+            answer.search->comparisons.push_back(std::move(job));
+            return;
+        }
+        result = answer.search->result;
+    }
+    RecordComparison(job, result);
+}
+
+void OpenVerifyLocateService::Settle(const std::shared_ptr<Search>& search, const OpenVerifyLocation* result) {
+    std::vector<Job> comparisons;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (search->done) return;
+        search->done = true;
+        search->dropped = !result;
+        if (result) search->result = *result;
+        comparisons.swap(search->comparisons);
+        m_searches.erase(search->key);
+    }
+    m_settled.notify_all();
+    for (const auto& job : comparisons) RecordComparison(job, search->result);
+}
+
+std::string OpenVerifyLocateService::DirectoryKey(const Search& search) {
+    const auto& lfn = search.request.lfn;
+    return (search.request.davs ? "davs " : "root ") + lfn.substr(0, lfn.rfind('/'));
+}
+
+void OpenVerifyLocateService::RunSearch(const std::shared_ptr<Search>& search, Lock& lock) {
+    const std::string directory = DirectoryKey(*search);
+    const auto start = std::chrono::steady_clock::now();
+    if (!search->resumed && start - search->start > m_config.max_queue_time) {
+        lock.unlock();
+        m_metrics.RecordLocateDropped();
+        Settle(search, nullptr);
+        lock.lock();
+        return;
+    }
+    ++m_running_in[directory];
+    lock.unlock();
+
+    auto request = search->request;
+    request.settled = [&](const OpenVerifyLocation& result) { Settle(search, &result); };
+    const auto result = m_locator->Locate(request);
+    if (result) {
+        const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        RecordStats(request.davs, *result, elapsed.count());
+        Settle(search, &*result);
+    }
+
+    lock.lock();
+    const bool others = --m_running_in[directory] > 0;
+    if (!others) m_running_in.erase(directory);
+    if (!result && others) {
+        m_parked[directory].push_back(search);
+        return;
+    }
+    auto resume = std::vector<std::shared_ptr<Search>>{};
+    if (const auto it = m_parked.find(directory); it != m_parked.end()) {
+        resume = std::move(it->second);
+        m_parked.erase(it);
+    }
+    if (!result) resume.push_back(search);  // the other search ended in the meantime
+    for (auto& waiting : resume) {
+        waiting->resumed = true;
+        m_search_queue.push_front(std::move(waiting));
+    }
+    m_wake.notify_all();
 }
 
 void OpenVerifyLocateService::Submit(const std::string& lfn, bool davs, OpenVerifyRucioLookupResult rucio,
                                      const std::string& outcome, const std::string& cmsd_host,
                                      const std::string& data_server) {
     // Only files that Rucio does not know. Skipped is a path in RUCIO_IGNORE_PREFIX.
+    if (m_config.live) return;
     if (rucio != OpenVerifyRucioLookupResult::Skipped && rucio != OpenVerifyRucioLookupResult::Empty) return;
     if (OpenVerifyRucioMatchedIgnorePrefix(lfn, m_config.prefixes).empty() || !OpenVerifyLocatablePath(lfn)) return;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_stop) return;
         if (m_queue.size() < m_config.max_queue) {
-            m_queue.push_back({lfn, davs, CmsdAnswer(outcome), cmsd_host, data_server});
+            m_queue.push_back({lfn, davs, rucio, CmsdAnswer(outcome), cmsd_host, data_server});
             m_wake.notify_all();
             return;
         }
@@ -140,14 +289,24 @@ void OpenVerifyLocateService::Submit(const std::string& lfn, bool davs, OpenVeri
 
 void OpenVerifyLocateService::Drain() {
     std::unique_lock<std::mutex> lock(m_mutex);
-    m_idle.wait(lock, [this] { return m_queue.empty() && m_running == 0; });
+    m_idle.wait(lock,
+                [this] { return m_queue.empty() && m_search_queue.empty() && m_parked.empty() && m_running == 0; });
 }
 
 void OpenVerifyLocateService::Work() {
     std::unique_lock<std::mutex> lock(m_mutex);
     while (true) {
-        m_wake.wait(lock, [this] { return m_stop || !m_queue.empty(); });
+        m_wake.wait(lock, [this] { return m_stop || !m_queue.empty() || !m_search_queue.empty(); });
         if (m_stop) return;
+        if (!m_search_queue.empty()) {
+            const auto search = std::move(m_search_queue.front());
+            m_search_queue.pop_front();
+            ++m_running;
+            RunSearch(search, lock);
+            --m_running;
+            m_idle.notify_all();
+            continue;
+        }
         const Job job = std::move(m_queue.front());
         m_queue.pop_front();
         ++m_running;
@@ -163,28 +322,34 @@ void OpenVerifyLocateService::Run(const Job& job) {
     const auto start = std::chrono::steady_clock::now();
     const auto result = m_locator->Locate(job.lfn, job.davs);
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+    RecordStats(job.davs, result, elapsed.count());
+    RecordComparison(job, result);
+}
 
+void OpenVerifyLocateService::RecordStats(bool davs, const OpenVerifyLocation& result, double seconds) {
     OpenVerifyMetrics::LocateSample sample;
-    sample.davs = job.davs;
-    sample.cmsd = job.cmsd;
+    sample.davs = davs;
     sample.status = static_cast<int>(result.status);
     sample.via = static_cast<int>(result.via);
     sample.stats = result.stats;
     sample.file_broadcasts = result.file_broadcasts;
     sample.directory_broadcasts = result.directory_broadcasts;
-    sample.seconds = elapsed.count();
+    sample.seconds = seconds;
+    m_metrics.RecordLocate(sample);
+    m_metrics.SetLocateSites(m_locator->ActiveSites(false), m_locator->ActiveSites(true));
+}
 
+void OpenVerifyLocateService::RecordComparison(const Job& job, const OpenVerifyLocation& result) {
     const bool found = result.status == OpenVerifyLocation::Status::Found;
     // A redirector does not say which site has the file.
     const char* site = "unknown";
     if (job.cmsd == OpenVerifyCmsdAnswer::Found && found && !result.redirector) {
-        const auto [host, port] = Endpoint(result.pfn);
         const auto [server, server_port] = Endpoint(job.data_server);
-        site = OpenVerifyCompareServer({host, host + ":" + std::to_string(port)}, server, server_port);
-        sample.site = site;
+        site = OpenVerifyCompareServer({result.host, result.host + ":" + std::to_string(result.port)}, server,
+                                       server_port);
+        m_metrics.RecordLocateSite(site);
     }
-    m_metrics.RecordLocate(sample);
-    m_metrics.SetLocateSites(m_locator->ActiveSites(false), m_locator->ActiveSites(true));
+    m_metrics.RecordLocateComparison(job.davs, job.rucio, job.lfn, job.cmsd, static_cast<int>(result.status));
 
     const bool only_cmsd = job.cmsd == OpenVerifyCmsdAnswer::Found && !found;
     const bool only_locator = job.cmsd == OpenVerifyCmsdAnswer::Missing && found;
@@ -196,17 +361,17 @@ void OpenVerifyLocateService::WriteDisagreement(const Job& job, const OpenVerify
     static const bool enabled = Env("XRD_OPENVERIFY_AUDIT", "") == "1";
     if (!enabled) return;
     using namespace std::chrono;
-    const auto [host, port] = Endpoint(found.pfn);
     const nlohmann::json record = {
         {"timestamp_ms", duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count()},
         {"lfn", job.lfn},
         {"protocol", job.davs ? "davs" : "root"},
+        {"rucio", kFallbackReasons[static_cast<size_t>(job.rucio)]},
         {"cmsd", job.cmsd == OpenVerifyCmsdAnswer::Found ? "found" : "missing"},
         {"cmsd_host", job.cmsd_host},
         {"data_server", job.data_server},
         {"locator", StatusName(found.status)},
         {"rse", found.rse},
-        {"host", host},
+        {"host", found.host},
         {"site", site},
         {"skipped_sites",
          found.via == OpenVerifyLocation::Via::FileCache ? nlohmann::json() : nlohmann::json(found.skipped)}};

@@ -97,6 +97,8 @@ struct OpenVerifyLocation {
     Via via{Via::Broadcast};
     std::string rse;
     std::string pfn;
+    std::string host;
+    int port{-1};
     bool redirector{false};            // found behind a redirector, so the site is not known
     std::vector<std::string> skipped;  // sites that were left out and could have the file, not cached
     size_t stats{0};

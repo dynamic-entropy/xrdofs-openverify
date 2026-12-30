@@ -264,6 +264,8 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
         result.redirector = redirector(*site);
         if (result.redirector) result.via = Via::Redirector;
         result.pfn = site->Protocol(davs)->Pfn(lfn);
+        result.host = site->Protocol(davs)->host;
+        result.port = site->Protocol(davs)->port;
         Remember(request, result, &*site);
         return result;
     }

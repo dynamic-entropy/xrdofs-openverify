@@ -39,6 +39,7 @@ struct OpenVerifyFallback {
     bool trace{false};
     std::vector<std::string> incoming_matches;
     std::vector<std::string> rucio_added;
+    std::vector<std::string> locator_added;
     std::vector<std::string> cmsd_added;
     bool hosts_truncated{false};
     void TraceHost(std::vector<std::string>& hosts, const std::string& value);

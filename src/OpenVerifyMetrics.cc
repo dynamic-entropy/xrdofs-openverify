@@ -297,6 +297,13 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
              << "xrootd_openverify_accepted_total{source=\"cmsd\",disposition=\"cache\",attempt=\"" << (a + 1) << "\""
              << lbl << "} " << m_accepted_cmsd_cache[a].load(std::memory_order_relaxed) << "\n";
     }
+    for (int a = 0; a < kMaxCmsdAcceptAttempts; ++a) {
+        for (int c = 0; c < 2; ++c) {
+            body << "xrootd_openverify_accepted_total{source=\"locator\",disposition=\"" << (c ? "cache" : "verified")
+                 << "\",attempt=\"" << (a + 1) << "\"" << lbl << "} "
+                 << m_accepted_locator[c][a].load(std::memory_order_relaxed) << "\n";
+        }
+    }
     body << "xrootd_openverify_accepted_total{source=\"xrootd\",disposition=\"passthrough\",attempt=\"1\"" << lbl
          << "} " << m_accepted_xrootd.load(std::memory_order_relaxed) << "\n"
             "xrootd_openverify_accepted_total{source=\"skip\",disposition=\"passthrough\",attempt=\"1\""
@@ -397,7 +404,8 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
     {
         static constexpr const char* kRequests[] = {"stat",  "locate",  "dirlist", "checksum", "statfs",
                                                     "xattr", "prepare", "plugin",  "modify",   "open_write"};
-        static constexpr const char* kResults[] = {"rucio", "http_refused", "redirect", "stall", "ok", "enoent", "error"};
+        static constexpr const char* kResults[] = {"rucio", "locator", "locator_wait", "http_refused", "redirect",
+                                                   "stall", "ok",      "enoent",       "error"};
         static_assert(std::size(kRequests) == static_cast<size_t>(OpenVerifyRequest::Count));
         static_assert(std::size(kResults) == static_cast<size_t>(OpenVerifyRequestResult::Count));
         for (size_t q = 0; q < std::size(kRequests); ++q) {
@@ -426,7 +434,8 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
         static constexpr const char* kOutcomeNames[] = {
             "rucio_verified", "rucio_cache",     "rucio_unverified", "cmsd_verified", "cmsd_cache",
             "cmsd_unverified", "transit",        "skip",             "stall",         "retry_exhausted",
-            "observe",         "http_refused",   "cmsd_error",       "cmsd_ok",       "other"};
+            "observe",         "http_refused",   "locator_verified", "locator_cache", "locator_unverified",
+            "locator_wait",    "cmsd_error",     "cmsd_ok",          "other"};
         static_assert(sizeof(kOutcomeNames) / sizeof(kOutcomeNames[0]) == kOpenOutcomeCount,
                       "open outcome label count");
         for (int i = 0; i < kOpenOutcomeCount; ++i) {
@@ -531,6 +540,12 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
          << lbl << "} " << m_loc_cmsd_cache.load(std::memory_order_relaxed) << "\n"
             "xrootd_openverify_location_source_total{source=\"cmsd\",disposition=\"unverified\""
          << lbl << "} " << m_loc_cmsd_unverified.load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"locator\",disposition=\"verified\""
+         << lbl << "} " << m_loc_locator[0].load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"locator\",disposition=\"cache\""
+         << lbl << "} " << m_loc_locator[1].load(std::memory_order_relaxed) << "\n"
+            "xrootd_openverify_location_source_total{source=\"locator\",disposition=\"unverified\""
+         << lbl << "} " << m_loc_locator[2].load(std::memory_order_relaxed) << "\n"
             "xrootd_openverify_location_source_total{source=\"xrootd\",disposition=\"passthrough\""
          << lbl << "} " << m_loc_xrootd_passthrough.load(std::memory_order_relaxed) << "\n"
             "xrootd_openverify_location_source_total{source=\"skip\",disposition=\"passthrough\""
@@ -658,8 +673,8 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
 
     // Only after the first list of sites, so that a server without the locator does not export zeros.
     if (m_locate_sites[0].load(std::memory_order_relaxed) || m_locate_sites[1].load(std::memory_order_relaxed)) {
-        emit_delay_hist("xrootd_openverify_locator_seconds",
-                        "Wall time of one background lookup that sent at least one stat.", "sites", m_locate_rtt_sites);
+        emit_delay_hist("xrootd_openverify_locator_seconds", "Wall time of one lookup that sent at least one stat.",
+                        "sites", m_locate_rtt_sites);
         const auto counter = [&](const char* name, const char* help, const char* type = "counter") {
             body << "# HELP " << name << " " << help << "\n# TYPE " << name << " " << type << "\n";
         };
@@ -672,7 +687,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
         const auto protocol = [&](int d) { return label("protocol", ProtocolLabel(d)); };
 
         const char* name = "xrootd_openverify_locator_lookups_total";
-        counter(name, "Background lookups of files that are not in Rucio, by the answer of cmsd and of the locator.");
+        counter(name, "Files that the locator looked for, by the answer of cmsd and of the locator.");
         for (int d = 0; d < 2; ++d) {
             for (size_t c = 0; c < std::size(kCmsdAnswers); ++c) {
                 for (size_t r = 0; r < std::size(kLocateStatus); ++r) {
@@ -683,8 +698,26 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
                 }
             }
         }
+        name = "xrootd_openverify_locator_missed_total";
+        counter(name,
+                "Files that cmsd found and the locator did not, by the reason to ask cmsd. "
+                "Series appear after the first file.");
+        for (int d = 0; d < 2; ++d) {
+            for (size_t c = 0; c < std::size(kFallbackReasons); ++c) {
+                for (size_t n = 0; n < std::size(kNamespaces); ++n) {
+                    for (size_t r = 0; r < std::size(kLocateStatus); ++r) {
+                        const auto count = m_locate_missed[d][c][n][r].load(std::memory_order_relaxed);
+                        if (!count) continue;
+                        sample(name,
+                               protocol(d) + "," + label("reason", kFallbackReasons[c]) + "," +
+                                   label("namespace", kNamespaces[n]) + "," + label("locator", kLocateStatus[r]),
+                               count);
+                    }
+                }
+            }
+        }
         name = "xrootd_openverify_locator_via_total";
-        counter(name, "Background lookups by the step that settled them.");
+        counter(name, "Lookups by the step that settled them.");
         for (int d = 0; d < 2; ++d) {
             for (size_t v = 0; v < std::size(kLocateVia); ++v) {
                 for (size_t r = 0; r < std::size(kLocateStatus); ++r) {
@@ -695,12 +728,12 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
             }
         }
         name = "xrootd_openverify_locator_stats_total";
-        counter(name, "Stats sent to sites by background lookups.");
+        counter(name, "Stats sent to sites by lookups.");
         for (int d = 0; d < 2; ++d) {
             sample(name, protocol(d), m_locate_stats[d].load(std::memory_order_relaxed));
         }
         name = "xrootd_openverify_locator_broadcasts_total";
-        counter(name, "Stats sent to all sites by background lookups, for a file or for its directory.");
+        counter(name, "Stats sent to all sites, for a file or for its directory.");
         for (int d = 0; d < 2; ++d) {
             for (int t = 0; t < 2; ++t) {
                 sample(name, protocol(d) + "," + label("target", t ? "directory" : "file"),
@@ -713,7 +746,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
             sample(name, label("result", kCompareResults[i]), m_locate_site[i].load(std::memory_order_relaxed));
         }
         name = "xrootd_openverify_locator_dropped_total";
-        counter(name, "Background lookups dropped because the queue was full.");
+        counter(name, "Lookups dropped because the queue was full or too slow.");
         body << name << (m_instance_label.empty() ? "" : "{xrootd_instance=\"" + m_instance_label + "\"}") << " "
              << m_locate_dropped.load(std::memory_order_relaxed) << "\n";
         name = "xrootd_openverify_locator_sites";
@@ -969,6 +1002,10 @@ const char* CheckedKind(const char* kind) {
 }
 
 const char* OutcomeForChecked(const char* source, const char* disposition) {
+    if (std::strcmp(source, "locator") == 0) {
+        if (std::strcmp(disposition, "verified") == 0) return "locator_verified";
+        return std::strcmp(disposition, "cache") == 0 ? "locator_cache" : "locator_unverified";
+    }
     const bool rucio = std::strcmp(source, "rucio") == 0;
     if (std::strcmp(disposition, "verified") == 0) return rucio ? "rucio_verified" : "cmsd_verified";
     if (std::strcmp(disposition, "cache") == 0) return rucio ? "rucio_cache" : "cmsd_cache";
@@ -978,7 +1015,8 @@ const char* OutcomeForChecked(const char* source, const char* disposition) {
 }  // namespace
 
 OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio, bool from_xrootd, bool from_skip,
-                                       const char* accept_kind, bool observe, int retry_count, int max_retries) {
+                                        const char* accept_kind, bool observe, int retry_count, int max_retries,
+                                        bool from_locator) {
     OpenVerifyTerminal term;
     term.outcome = "other";
     term.source = "none";
@@ -992,6 +1030,10 @@ OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio
         term.outcome = "stall";
         return term;
     }
+    if (finish == OpenVerifyFinish::LocatorWait) {
+        term.outcome = "locator_wait";
+        return term;
+    }
     if (finish == OpenVerifyFinish::Accepted) {
         if (from_xrootd) {
             term.outcome = "transit";
@@ -1003,7 +1045,7 @@ OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio
             term.source = "skip";
             term.disposition = "passthrough";
         } else {
-            term.source = from_rucio ? "rucio" : "cmsd";
+            term.source = from_rucio ? "rucio" : from_locator ? "locator" : "cmsd";
             term.disposition = CheckedKind(accept_kind);
             term.outcome = OutcomeForChecked(term.source, term.disposition);
         }
@@ -1044,7 +1086,8 @@ void OpenVerifyMetrics::RecordOpenOutcome(const std::string& outcome) {
     static constexpr const char* kOutcomeNames[] = {
         "rucio_verified", "rucio_cache",     "rucio_unverified", "cmsd_verified", "cmsd_cache",
         "cmsd_unverified", "transit",        "skip",             "stall",         "retry_exhausted",
-        "observe",         "http_refused",   "cmsd_error",       "cmsd_ok",       "other"};
+        "observe",         "http_refused",   "locator_verified", "locator_cache", "locator_unverified",
+        "locator_wait",    "cmsd_error",     "cmsd_ok",          "other"};
     static_assert(sizeof(kOutcomeNames) / sizeof(kOutcomeNames[0]) == kOpenOutcomeCount, "open outcome label count");
     int idx = kOpenOutcomeCount - 1;
     for (int i = 0; i < kOpenOutcomeCount; ++i) {
@@ -1072,6 +1115,10 @@ void OpenVerifyMetrics::RecordOpenAccepted(int attempt, const std::string& sourc
                 counts.cache += 1;
             }
         }
+    } else if (source == "locator") {
+        if (disposition != "verified" && disposition != "cache") return;
+        if (attempt > kMaxCmsdAcceptAttempts) attempt = kMaxCmsdAcceptAttempts;
+        m_accepted_locator[disposition == "cache"][attempt - 1].fetch_add(1, std::memory_order_relaxed);
     } else if (source == "xrootd") {
         if (disposition != "passthrough") return;
         m_accepted_xrootd.fetch_add(1, std::memory_order_relaxed);
@@ -1155,10 +1202,13 @@ void OpenVerifyMetrics::RecordRouting(OpenVerifyRucioLookupResult reason, bool d
                                       const OpenVerifyRucioEvidence& evidence, const std::string& lfn) {
     const auto r = static_cast<size_t>(reason);
     if (r >= std::size(kFallbackReasons)) return;
+    // The client comes back, and that open is counted.
+    if (std::strcmp(terminal.outcome, "locator_wait") == 0) return;
     const bool direct = std::strcmp(terminal.source, "rucio") == 0;
+    const bool locator = std::strcmp(terminal.source, "locator") == 0;
     // After the last failed retry the client still gets the last cmsd redirect.
-    if (direct || std::strcmp(terminal.source, "cmsd") == 0 || terminal.record_retry_exhausted) {
-        const int route = direct ? 0 : (reason == OpenVerifyRucioLookupResult::Skipped ? 2 : 1);
+    if (direct || locator || std::strcmp(terminal.source, "cmsd") == 0 || terminal.record_retry_exhausted) {
+        const int route = direct ? 0 : locator ? 3 : (reason == OpenVerifyRucioLookupResult::Skipped ? 2 : 1);
         auto& counts = terminal.record_accept ? m_checked : m_unverified;
         counts[davs][route][NamespaceIndex(lfn)].fetch_add(1, std::memory_order_relaxed);
     }
@@ -1166,7 +1216,7 @@ void OpenVerifyMetrics::RecordRouting(OpenVerifyRucioLookupResult reason, bool d
         NoteUpdate();
         return;
     }
-    if (std::strcmp(terminal.outcome, "http_refused") != 0) {
+    if (!locator && std::strcmp(terminal.outcome, "http_refused") != 0) {
         size_t o = 0;
         while (o + 1 < std::size(kFallbackOutcomes) && std::strcmp(terminal.outcome, kFallbackOutcomes[o]) != 0) ++o;
         m_fallback[davs][r][o].fetch_add(1, std::memory_order_relaxed);
@@ -1270,6 +1320,8 @@ void OpenVerifyMetrics::RecordLocationSource(const std::string& source, const st
         slot = &m_loc_cmsd_cache;
     } else if (source == "cmsd" && disposition == "unverified") {
         slot = &m_loc_cmsd_unverified;
+    } else if (source == "locator") {
+        slot = &m_loc_locator[disposition == "verified" ? 0 : disposition == "cache" ? 1 : 2];
     } else if (source == "xrootd" && disposition == "passthrough") {
         slot = &m_loc_xrootd_passthrough;
     } else if (source == "skip" && disposition == "passthrough") {
@@ -1284,15 +1336,29 @@ void OpenVerifyMetrics::RecordLocate(const LocateSample& sample) {
     const auto add = [](std::atomic<uint64_t>& counter, uint64_t n = 1) {
         counter.fetch_add(n, std::memory_order_relaxed);
     };
-    add(m_locate_answers[sample.davs][static_cast<size_t>(sample.cmsd)][sample.status]);
     add(m_locate_via[sample.davs][sample.via][sample.status]);
     add(m_locate_stats[sample.davs], sample.stats);
     add(m_locate_broadcasts[sample.davs][0], sample.file_broadcasts);
     add(m_locate_broadcasts[sample.davs][1], sample.directory_broadcasts);
-    for (size_t i = 0; sample.site && i < std::size(kCompareResults); ++i) {
-        if (std::strcmp(sample.site, kCompareResults[i]) == 0) add(m_locate_site[i]);
-    }
     if (sample.stats) ObserveHistogram(m_locate_rtt_sites, sample.seconds);
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::RecordLocateComparison(bool davs, OpenVerifyRucioLookupResult rucio, const std::string& lfn,
+                                               OpenVerifyCmsdAnswer cmsd, int status) {
+    m_locate_answers[davs][static_cast<size_t>(cmsd)][status].fetch_add(1, std::memory_order_relaxed);
+    const auto reason = static_cast<size_t>(rucio);
+    const bool found = std::strcmp(kLocateStatus[status], "found") == 0;
+    if (cmsd == OpenVerifyCmsdAnswer::Found && !found && reason < std::size(kFallbackReasons)) {
+        m_locate_missed[davs][reason][NamespaceIndex(lfn)][status].fetch_add(1, std::memory_order_relaxed);
+    }
+    NoteUpdate();
+}
+
+void OpenVerifyMetrics::RecordLocateSite(const char* result) {
+    for (size_t i = 0; i < std::size(kCompareResults); ++i) {
+        if (std::strcmp(result, kCompareResults[i]) == 0) m_locate_site[i].fetch_add(1, std::memory_order_relaxed);
+    }
     NoteUpdate();
 }
 
