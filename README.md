@@ -310,6 +310,7 @@ In live mode:
 - An open waits up to 2 seconds. If the search still runs, the client is told to come back after 2 seconds and
   joins the same search. A search for a missing file takes 10 seconds or more, because every site must answer.
 - Root clients go to cmsd if the file was not found, or after 10 seconds. If the queue is full, they go at once.
+- Failed checks are remembered for 30 seconds instead of 15, so that a client that comes back does not repeat them.
 - HTTP clients never go to cmsd. They get an error if the file was not found, or after 45 seconds.
 - `stat` from root clients is answered in the same order. `locate`, `exists`, `dirlist`, checksums of root clients
   and all writes are not changed, and on a redirector most of them still need cmsd.

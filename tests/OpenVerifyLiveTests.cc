@@ -45,7 +45,8 @@ void Expect(bool cond, const std::string& msg) {
     }
 }
 
-// Knows files with "in_rucio" in the name, at bad.example only. Fails for "rucio_down".
+// Knows files with "in_rucio" in the name, at bad.example only, or for "closed" at a port that refuses connections.
+// Fails for "rucio_down".
 class FakeRucio {
    public:
     FakeRucio() {
@@ -94,7 +95,8 @@ class FakeRucio {
             } else if (const auto name = request.find("/store/mc/in_rucio"); name != std::string::npos) {
                 const auto lfn = request.substr(name, request.find('"', name) - name);
                 status = "200 OK";
-                body = R"({"name":")" + lfn + R"(","scope":"cms","pfns":{"root://bad.example:1094/)" + lfn +
+                const std::string site = lfn.find("closed") != std::string::npos ? "127.0.0.1:1" : "bad.example:1094";
+                body = R"({"name":")" + lfn + R"(","scope":"cms","pfns":{"root://)" + site + "/" + lfn +
                        R"(":{"rse":"T2_BAD","type":"DISK","priority":1}}})" + "\n";
             }
             const std::string reply = "HTTP/1.1 " + status + "\r\nContent-Type: application/x-json-stream\r\n" +
@@ -429,6 +431,25 @@ void Test_SlowSearch() {
            "the comparison waits for the end of the search");
 }
 
+// Otherwise a client that comes back repeats checks that can take 15 seconds each.
+void Test_FailedChecksAreRemembered() {
+    auto config = LiveConfig();
+    config.client_wait = Milliseconds(20);
+    Daemon d(config);
+    d.sites.hold = true;
+    const std::string lfn = "/store/mc/in_rucio/closed.root";
+    ExpectOpen(d.Open(lfn), "wait", "the check failed and the search runs");
+    const auto key = MakeOpenVerifyCacheKey("/" + lfn, "127.0.0.1", 1);
+    const auto later = [](int seconds) { return std::chrono::steady_clock::now() + std::chrono::seconds(seconds); };
+    Expect(d.cache.Get(key, later(25)).status == OpenVerifyCache::Status::Negative, "remembered while it comes back");
+    ExpectOpen(d.Open(lfn), "wait", "the client comes back");
+    Expect(d.cache.Get(key, later(31)).status == OpenVerifyCache::Status::Miss, "but not longer for each return");
+    Expect(HasMetric(d,
+                     "verify_probes_total{source=\"rucio\",host=\"127.0.0.1\",port=\"1\",protocol=\"root\","
+                     "result=\"failure\"} 1"),
+           "one check for both");
+}
+
 void Test_HttpNeverUsesCmsd() {
     Daemon d;
     const std::string lfn = "/store/user/u/d/7.root";
@@ -556,6 +577,11 @@ int main() {
     FakeRucio rucio;
     setenv("X509_USER_PROXY", (base + "/proxy").c_str(), 1);
     setenv("XRD_OPENVERIFY_RUCIO", "1", 1);
+    // For the one check that is really made.
+    setenv("XRD_CONNECTIONRETRY", "1", 1);
+    setenv("XRD_CONNECTIONWINDOW", "1", 1);
+    setenv("XRD_TIMEOUTRESOLUTION", "1", 1);
+    setenv("XRD_OPENVERIFY_VERIFY_TIMEOUT", "2", 1);
     setenv("XRD_OPENVERIFY_RUCIO_ACCOUNT", "test", 1);
     setenv("XRD_OPENVERIFY_RUCIO_URL", rucio.url.c_str(), 1);
     setenv("XRD_OPENVERIFY_RUCIO_AUTH_URL", rucio.url.c_str(), 1);
@@ -574,6 +600,7 @@ int main() {
     Test_NotCovered();
     Test_Directory();
     Test_SlowSearch();
+    Test_FailedChecksAreRemembered();
     Test_HttpNeverUsesCmsd();
     Test_FullQueue();
     Test_ParkedSearchesFillTheQueue();

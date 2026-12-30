@@ -36,6 +36,10 @@ bool ShouldBypassOpenVerify(const XrdSfsFileOpenMode openMode) {
     return writeAccess || createOrTruncate;
 }
 
+// How long a failed check is remembered once the locator is asked. The client may have to come back for the
+// locator (10 seconds) and then for cmsd, and must not repeat the checks of all copies each time.
+constexpr auto kFailedCheckTTL = std::chrono::seconds(30);
+
 // Returns base_s ± (fraction * base_s)
 std::chrono::seconds JitteredNegativeTTL(int base_s, float fraction = 0.2f) {
     static thread_local std::mt19937 rng{std::random_device{}()};
@@ -269,6 +273,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     const auto client_tried = ParseTriedHosts(opaque);
     // Some sites serve root and https on one port. A result for one says nothing about the other.
     const std::string http_scheme = ClientIsHttp(client) ? "https" : "";
+    std::vector<std::string> failed_checks;  // cache keys, only of the checks made by this open
     // Checks one copy at a site and points the client to it. Sets `accepted` if the client may use it.
     auto tryCopy = [&](const char* source, const std::string& hostStr, int portVal, const std::string& pfn) {
         const bool from_rucio = std::strcmp(source, "rucio") == 0;
@@ -345,6 +350,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                 } else {
                     ++fallback.failed;
                     addTried(hostPort, added);
+                    failed_checks.push_back(key);
                 }
                 break;
             }
@@ -459,6 +465,12 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         if (located.state == State::Running) {
             error.setErrInfo(0, "looking for the file at the sites");
             rc = kLocatorRetrySeconds;
+        }
+    }
+    if (use_locator && !accepted) {
+        // The checks can take longer than their results are kept, so the first ones may have expired.
+        for (const auto& key : failed_checks) {
+            if (m_cache.Get(key).status != OpenVerifyCache::Status::Positive) m_cache.PutNegative(key, kFailedCheckTTL);
         }
     }
     const bool locator_wait = use_locator && !accepted && rc > 0;
