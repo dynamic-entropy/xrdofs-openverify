@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.6.0
+Version:        0.6.1
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,14 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Wed Dec 30 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.1-1
+- Locator: end a search after 5 seconds. XRD_OPENVERIFY_LOCATE_TIMEOUT is now the limit for the whole search.
+- Locator: ignore sites that refuse, fail or do not reply. A file is absent if at least half of all sites said no.
+- Locator: avoid sites that often do not reply. The scores are separate from the read checks, so they do not
+  change where clients are sent for copies from Rucio and cmsd.
+- Export the answers and scores of each site, the requests by path and Rucio result, and the queue of the locator.
+- Add a Grafana dashboard for the locator.
+
 * Wed Dec 30 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.0-1
 - Add a locator for files that are not in Rucio. It finds them with stats at the sites, without cmsd.
   Off by default. Set XRD_OPENVERIFY_LOCATE to shadow or live.
