@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.5.21
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -13,7 +13,7 @@ BuildRequires:  cmake
 BuildRequires:  gcc-c++
 BuildRequires:  make
 BuildRequires:  xrootd-server-devel >= 6.0.0
-BuildRequires:  libcurl-devel
+BuildRequires:  libcurl-devel >= 7.68.0
 BuildRequires:  nlohmann-json-devel
 BuildRequires:  libmaxminddb-devel
 # Only for the database test in %%check. Hosts get their database from geoipupdate.
@@ -56,10 +56,18 @@ if [ "$1" -ge 2 ]; then
 fi
 
 %files
-%doc README.md docs/prometheus.md
+%doc README.md docs/prometheus.md docs/rse-endpoints-todo.md
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Wed Dec 30 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.0-1
+- Add a locator for files that are not in Rucio. It finds them with stats at the sites, without cmsd.
+  Off by default. Set XRD_OPENVERIFY_LOCATE to shadow or live.
+- shadow runs in the background, compares the result with cmsd and does not change what clients get.
+- live answers opens and root stats in the order Rucio, locator, cmsd. HTTP clients never go to cmsd.
+- A site that refuses a stat is not left out. Only sites that do not answer are, for 10 minutes.
+- Export locator metrics and add them to the dashboards.
+
 * Tue Dec 29 2026 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.5.21-1
 - Do not ask cmsd for HTTP clients. They get a checked Rucio copy or an error, never an AAA redirector.
 - Count these errors as http_refused in open_outcome_total and requests_total.
