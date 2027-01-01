@@ -3,18 +3,18 @@
 
 Usage: run.py <path to libXrdOfsOpenVerify.so> [unittest options]
 
-Needs xrootd, cmsd, xrdcp, xrdfs and openssl, and a user other than root. Everything runs on loopback
+Needs XRootD 6.2 or later (xrootd, cmsd, xrdcp, xrdfs), openssl and a user other than root. Everything runs on loopback
 addresses: a redirector with the plugin and its cmsd, one data server that cmsd knows, two sites that only
 Rucio or the locator can find, and a fake Rucio. Files that are found nowhere go to site B, like to the transit
 redirector in production. Each file contains the address of its server.
 """
 
+import concurrent.futures
 import http.client
 import http.server
 import json
 import os
 import pathlib
-import re
 import shutil
 import signal
 import socket
@@ -25,29 +25,22 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 
 PLUGIN = ""
-folders = []
+cluster = None
 REDIRECTOR = "127.0.0.1"
 CMSD_SERVER = "127.0.0.2"
 SITE_A = "127.0.0.3"
 SITE_B = "127.0.0.4"
+LATE_SITE = "127.0.0.5"  # down until a test starts it
+HTTPS_SITE = "127.0.0.6"
 
 
 def free_port():
     with socket.socket() as s:
         s.bind(("", 0))
         return s.getsockname()[1]
-
-
-def xrootd_version():
-    text = subprocess.run(["xrootd", "-v"], capture_output=True, text=True)
-    major, minor = re.search(r"v?(\d+)\.(\d+)", text.stdout + text.stderr).groups()
-    return int(major), int(minor)
-
-
-needs_full_url_redirects = unittest.skipIf(
-    shutil.which("xrootd") and xrootd_version() < (6, 2), "HTTP redirects to a full URL need XRootD 6.2")
 
 
 def wait_for(what, check, seconds=60):
@@ -63,6 +56,52 @@ def listening(host, port):
     with socket.socket() as s:
         s.settimeout(1)
         return s.connect_ex((host, port)) == 0
+
+
+def endpoint(scheme, host, port, **attributes):
+    """A protocol of an RSE as Rucio describes it."""
+    return {"scheme": scheme, "hostname": host, "port": port, "prefix": "/", "domains": {"wan": {"read": 1}},
+            "extended_attributes": attributes}
+
+
+class TokenSite(http.server.ThreadingHTTPServer):
+    """An HTTPS site that only accepts the bearer token `secret`, in the header or in the URL."""
+
+    daemon_threads = True
+
+    def __init__(self, certificate, key):
+        super().__init__((HTTPS_SITE, 0), self.Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate, key)
+        self.socket = context.wrap_socket(self.socket, server_side=True)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            content = HTTPS_SITE.encode()
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            tokens = [self.headers.get("Authorization", ""), *query.get("authz", [])]
+            allowed = "Bearer secret" in tokens
+            first, last = 0, len(content) - 1
+            byte_range = self.headers.get("Range", "")
+            if byte_range:
+                start, _, end = byte_range.removeprefix("bytes=").partition("-")
+                first, last = int(start), min(int(end or last), last)
+            body = content[first:last + 1] if allowed else b""
+            self.send_response(403 if not allowed else 206 if byte_range else 200)
+            if allowed and byte_range:
+                self.send_header("Content-Range", f"bytes {first}-{last}/{len(content)}")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write(body)
+
+        do_HEAD = do_GET
 
 
 class FakeRucio(http.server.ThreadingHTTPServer):
@@ -103,11 +142,7 @@ class FakeRucio(http.server.ThreadingHTTPServer):
             elif self.path == "/rses/":
                 self.reply(200, [{"rse": rse, "rse_type": "DISK"} for rse in sites])
             elif name in sites:
-                host, port = sites[name]
-                wan = {"wan": {"read": 1}}
-                protocols = [{"scheme": s, "hostname": host, "port": port, "prefix": "/", "domains": wan}
-                             for s in ("root", "davs")]
-                self.reply(200, [{"rse": name, "protocols": protocols}])
+                self.reply(200, [{"rse": name, "protocols": sites[name]}])
             else:
                 self.reply(404)
 
@@ -133,11 +168,18 @@ class Cluster:
         self.folder = folder
         self.processes = {}
         self.rucio = FakeRucio()
-        self.ports = {host: free_port() for host in (REDIRECTOR, CMSD_SERVER, SITE_A, SITE_B)}
+        self.ports = {host: free_port() for host in (REDIRECTOR, CMSD_SERVER, SITE_A, SITE_B, LATE_SITE)}
         self.cmsd_port = free_port()
         self.metrics_path = folder / "metrics.prom"
         self.make_certificates()
-        self.rucio.sites = {"T2_A": (SITE_A, self.ports[SITE_A]), "T2_B": (SITE_B, self.ports[SITE_B])}
+        a, b = ((host, self.ports[host]) for host in (SITE_A, SITE_B))
+        rules = [{"proto": "root", "path": "/+store/(.*)", "out": "/store/tfc/$1"}]
+        self.rucio.sites = {
+            "T2_A": [endpoint("root", *a), endpoint("davs", *a)],
+            "T2_B": [endpoint("root", *b), endpoint("davs", *b)],
+            "T2_TFC": [endpoint("root", *a, tfc=rules, tfc_proto="root")],
+        }
+        self.token_site = TokenSite(folder / "host.pem", folder / "host.key")
 
         manager = f"all.manager {REDIRECTOR}:{self.cmsd_port}\n"
         self.configure("redirector", REDIRECTOR, f"""
@@ -147,18 +189,28 @@ cms.delay startup 1 lookup 1 qdl 2 servers 1
 if exec xrootd
 xrootd.fslib ++ {PLUGIN}
 http.desthttps yes
+http.header2cgi Authorization authz
+xrootd.chksum max 2 adler32
 xrootd.redirect {SITE_B}:{self.ports[SITE_B]} ? /store
 fi
 """)
-        self.configure("server", CMSD_SERVER, f"all.role server\n{manager}oss.localroot {self.root(CMSD_SERVER)}\n")
-        for name, host in (("site_a", SITE_A), ("site_b", SITE_B)):
+        self.configure("server", CMSD_SERVER, f"""
+all.role server
+{manager}oss.localroot {self.root(CMSD_SERVER)}
+xrootd.chksum max 2 adler32
+if exec xrootd
+xrootd.redirect {SITE_A}:{self.ports[SITE_A]} /store/moved
+fi
+""")
+        for name, host in (("site_a", SITE_A), ("site_b", SITE_B), ("late_site", LATE_SITE)):
             self.configure(name, host, f"""
 oss.localroot {self.root(host)}
 http.cert {folder}/host.pem
 http.key {folder}/host.key
 http.cadir {folder}/ca
 """)
-            self.start("xrootd", name)
+            if host != LATE_SITE:
+                self.start("xrootd", name)
         self.put(CMSD_SERVER, "/store/ready")
         self.start("cmsd", "redirector")
         self.start("cmsd", "server")
@@ -174,7 +226,7 @@ http.cadir {folder}/ca
                 "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         openssl("rehash", "ca")
         (self.folder / "extensions").write_text(
-            f"subjectAltName=IP:{SITE_A},IP:{SITE_B}\nauthorityKeyIdentifier=keyid\n")
+            f"subjectAltName=IP:{SITE_A},IP:{SITE_B},IP:{HTTPS_SITE}\nauthorityKeyIdentifier=keyid\n")
         for name in ("host", "user"):
             openssl("req", *new_key, "-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", f"/CN={name}")
             openssl("x509", "-req", "-in", f"{name}.csr", "-CA", "ca/ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
@@ -186,15 +238,15 @@ http.cadir {folder}/ca
     def root(self, host):
         return self.folder / "data" / host
 
-    def put(self, host, lfn):
+    def put(self, host, lfn, content=None):
         path = self.root(host) / lfn.lstrip("/")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(host)
+        path.write_text(host if content is None else content)
 
     def configure(self, name, host, text):
         self.root(host).mkdir(parents=True, exist_ok=True)
         (self.folder / f"{name}.cfg").write_text(f"""
-all.export /store
+all.export /
 all.adminpath {self.folder}/{name}
 all.pidpath {self.folder}/{name}
 xrd.network nodnr
@@ -222,16 +274,15 @@ fi
             process.kill()
             process.wait()
 
-    def start_redirector(self, locate):
+    def start_redirector(self, settings):
         self.metrics_path.unlink(missing_ok=True)
+        (self.folder / "state").mkdir(exist_ok=True)
         self.start("xrootd", "redirector", **{
             "X509_USER_PROXY": str(self.folder / "proxy"),
             "X509_CERT_DIR": str(self.folder / "ca"),
             "XRD_CONNECTIONRETRY": "1",
             "XRD_CONNECTIONWINDOW": "1",
             "XRD_TIMEOUTRESOLUTION": "1",
-            "XRD_OPENVERIFY_LOCATE": locate,
-            "XRD_OPENVERIFY_LOCATE_PREFIX": "/store",
             "XRD_OPENVERIFY_METRICS_INSTANCE": "test",
             "XRD_OPENVERIFY_METRICS_PATH": str(self.metrics_path),
             "XRD_OPENVERIFY_RUCIO": "1",
@@ -239,32 +290,44 @@ fi
             "XRD_OPENVERIFY_RUCIO_AUTH_URL": self.rucio.url,
             "XRD_OPENVERIFY_RUCIO_SELECT": "priority",
             "XRD_OPENVERIFY_RUCIO_URL": self.rucio.url,
+            "STATE_DIRECTORY": str(self.folder / "state"),
+            **settings,
         })
         wait_for("redirector", lambda: listening(REDIRECTOR, self.ports[REDIRECTOR]))
-        wait_for("sites in the locator", lambda: self.metric('locator_sites{protocol="davs"}') == 2)
+        if "XRD_OPENVERIFY_LOCATE" in settings:
+            wait_for("sites in the locator", lambda: self.metric("locator_sites") == 5)
         wait_for("data server in cmsd", lambda: self.read("/store/ready") == CMSD_SERVER)
 
-    def metric(self, series):
-        """The value of a series, 0 if there is none."""
+    def metric(self, name, **labels):
+        """The sum of all series with these labels."""
+        total = 0
         if self.metrics_path.exists():
             for line in self.metrics_path.read_text().splitlines():
-                name, _, value = line.rpartition(" ")
-                if name.replace(',xrootd_instance="test"', "") == f"xrootd_openverify_{series}":
-                    return float(value)
-        return 0
+                series, _, value = line.rpartition(" ")
+                family, _, rest = series.partition("{")
+                if family == f"xrootd_openverify_{name}" and all(f'{k}="{v}"' in rest for k, v in labels.items()):
+                    total += float(value)
+        return total
 
     def url(self, lfn):
         return f"root://{REDIRECTOR}:{self.ports[REDIRECTOR]}/{lfn}"
 
-    def read(self, lfn):
+    def read(self, lfn, **settings):
         """The server that sent the file, or None."""
-        done = subprocess.run(["xrdcp", "--silent", self.url(lfn), "-"], capture_output=True, text=True, timeout=90)
+        done = subprocess.run(["xrdcp", "--silent", self.url(lfn), "-"], capture_output=True, text=True, timeout=90,
+                              env={**os.environ, **settings})
         return done.stdout if done.returncode == 0 else None
 
-    def http_get(self, lfn):
+    def xrdfs(self, *command):
+        """The output of a command, or None."""
+        done = subprocess.run(["xrdfs", f"root://{REDIRECTOR}:{self.ports[REDIRECTOR]}", *command],
+                              capture_output=True, text=True, timeout=90)
+        return done.stdout if done.returncode == 0 else None
+
+    def http(self, method, lfn, **headers):
         """Status and target of the redirect."""
         connection = http.client.HTTPConnection(REDIRECTOR, self.ports[REDIRECTOR], timeout=90)
-        connection.request("GET", lfn)
+        connection.request(method, lfn, headers={k.replace("_", "-"): v for k, v in headers.items()})
         reply = connection.getresponse()
         connection.close()
         return reply.status, reply.getheader("Location", "")
@@ -273,147 +336,421 @@ fi
         for daemon, name in list(self.processes):
             self.stop(daemon, name)
         self.rucio.shutdown()
+        self.token_site.shutdown()
+
+
+def setUpModule():
+    global cluster
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="openverify-"))
+    cluster = Cluster(folder)
+
+
+def tearDownModule():
+    cluster.close()
 
 
 class PluginTest(unittest.TestCase):
-    """Tests for both modes of the locator. Each test uses its own files."""
+    """Each class restarts the redirector with its settings. Each test uses its own files."""
 
-    locate = ""
+    settings = {}
 
     @classmethod
     def setUpClass(cls):
-        if not cls.locate:
-            raise unittest.SkipTest("only the subclasses run")
-        cls.folder = pathlib.Path(tempfile.mkdtemp(prefix="openverify-"))
-        folders.append(cls.folder)
-        try:
-            cls.cluster = Cluster(cls.folder)
-            cls.addClassCleanup(cls.cluster.close)
-            cls.cluster.start_redirector(cls.locate)
-        except BaseException:
-            cls.print_logs()
-            raise
-
-    @classmethod
-    def print_logs(cls):
-        for log in sorted(cls.folder.glob("*.log")):
-            print(f"=== {log.name}", *log.read_text(errors="replace").splitlines()[-60:], sep="\n", file=sys.stderr)
+        cluster.rucio.down = False
+        cls.addClassCleanup(cluster.stop, "xrootd", "redirector")
+        cluster.start_redirector(cls.settings)
 
     def setUp(self):
-        self.rucio = self.cluster.rucio
-        self.lfn = f"/store/mc/{self._testMethodName}/1.root"
-        self.a = f"{SITE_A}:{self.cluster.ports[SITE_A]}"
-        self.b = f"{SITE_B}:{self.cluster.ports[SITE_B]}"
+        self.rucio = cluster.rucio
+        self.folder = f"/store/mc/{type(self).__name__}/{self._testMethodName}"
+        self.lfn = f"{self.folder}/1.root"
+        self.a = f"{SITE_A}:{cluster.ports[SITE_A]}"
+        self.b = f"{SITE_B}:{cluster.ports[SITE_B]}"
 
     def tearDown(self):
         self.rucio.down = False
-        self.assertIsNone(self.cluster.processes["xrootd", "redirector"].poll(), "the redirector stopped")
+        self.assertIsNone(cluster.processes["xrootd", "redirector"].poll(), "the redirector stopped")
+
+    def wait_for_metric(self, name, **labels):
+        # The plugin writes its metrics once per second.
+        wait_for(f"{name} {labels}", lambda: cluster.metric(name, **labels) > 0, 20)
+
+    def assert_redirect(self, reply, endpoint, path):
+        status, location = reply
+        self.assertIn(status, (302, 307))
+        self.assertTrue(location.startswith(f"https://{endpoint}{path}"), location)
 
 
 class CommonTests:
+    """For both modes of the locator."""
+
     def test_rucio_copy(self):
-        self.cluster.put(SITE_A, self.lfn)
-        self.cluster.put(CMSD_SERVER, self.lfn)
+        cluster.put(SITE_A, self.lfn)
+        cluster.put(CMSD_SERVER, self.lfn)
         self.rucio.replicas[self.lfn] = [self.a]
-        self.assertEqual(self.cluster.read(self.lfn), SITE_A)
+        self.assertEqual(cluster.read(self.lfn), SITE_A)
+        self.assertEqual(cluster.read(self.lfn), SITE_A)
+        self.wait_for_metric("open_outcome_total", outcome="rucio_verified")
+        self.wait_for_metric("open_outcome_total", outcome="rucio_cache")
 
     def test_missing_rucio_copy_is_skipped(self):
-        self.cluster.put(SITE_B, self.lfn)
+        cluster.put(SITE_B, self.lfn)
         self.rucio.replicas[self.lfn] = [self.a, self.b]
-        self.assertEqual(self.cluster.read(self.lfn), SITE_B)
+        self.assertEqual(cluster.read(self.lfn), SITE_B)
+
+    def test_empty_copy_is_skipped(self):
+        cluster.put(SITE_A, self.lfn, "")
+        cluster.put(SITE_B, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a, self.b]
+        self.assertEqual(cluster.read(self.lfn), SITE_B)
 
     def test_site_that_is_down_is_skipped(self):
-        self.cluster.put(SITE_B, self.lfn)
+        cluster.put(SITE_B, self.lfn)
         self.rucio.replicas[self.lfn] = [f"127.0.0.9:{free_port()}", self.b]
-        self.assertEqual(self.cluster.read(self.lfn), SITE_B)
+        self.assertEqual(cluster.read(self.lfn), SITE_B)
+
+    def test_site_that_the_client_tried_is_skipped(self):
+        cluster.put(SITE_A, self.lfn)
+        cluster.put(SITE_B, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a, self.b]
+        self.assertEqual(cluster.read(f"{self.lfn}?tried={SITE_A}&triedrc=ioerr"), SITE_B)
+
+    def test_site_prefix_in_the_request(self):
+        cluster.put(SITE_A, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a]
+        self.assertEqual(cluster.read(f"/eos/cms{self.lfn}"), SITE_A)
 
     def test_no_good_rucio_copy_uses_cmsd(self):
-        self.cluster.put(CMSD_SERVER, self.lfn)
+        cluster.put(CMSD_SERVER, self.lfn)
         self.rucio.replicas[self.lfn] = [self.a, self.b]
-        self.assertEqual(self.cluster.read(self.lfn), CMSD_SERVER)
+        self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
 
     def test_not_in_rucio_uses_cmsd(self):
-        self.cluster.put(CMSD_SERVER, self.lfn)
-        self.assertEqual(self.cluster.read(self.lfn), CMSD_SERVER)
+        cluster.put(CMSD_SERVER, self.lfn)
+        self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
 
     def test_rucio_down_uses_cmsd(self):
-        self.cluster.put(CMSD_SERVER, self.lfn)
+        cluster.put(CMSD_SERVER, self.lfn)
         self.rucio.down = True
-        self.assertEqual(self.cluster.read(self.lfn), CMSD_SERVER)
+        self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
 
     def test_missing_file(self):
-        self.assertIsNone(self.cluster.read(self.lfn))
+        self.assertIsNone(cluster.read(self.lfn))
 
-    @needs_full_url_redirects
+    def test_requests_that_cmsd_answers(self):
+        """Everything that is not an open for reading still works through cmsd."""
+        source = cluster.folder / "upload"
+        source.write_text("upload")
+        on_disk = cluster.root(CMSD_SERVER) / self.lfn.lstrip("/")
+        cluster.put(CMSD_SERVER, f"{self.folder}/other.root")
+        subprocess.run(["xrdcp", "--silent", source, cluster.url(self.lfn)], check=True, timeout=90)
+        self.assertEqual(on_disk.read_text(), "upload")
+        self.assertIn("Size:   6", cluster.xrdfs("stat", self.lfn))
+        self.assertIn("IsDir", cluster.xrdfs("stat", self.folder))
+        # xrdfs asks where the folder is and lists it there.
+        self.assertIn(self.lfn, cluster.xrdfs("ls", self.folder))
+        self.assertIn(f":{cluster.ports[CMSD_SERVER]} ", cluster.xrdfs("locate", self.lfn))
+        self.assertIn("adler32", cluster.xrdfs("query", "checksum", self.lfn))
+        self.assertIsNotNone(cluster.xrdfs("statvfs", "/store"))
+        self.assertIsNotNone(cluster.xrdfs("chmod", self.lfn, "rw-r--r--"))
+        self.assertIsNotNone(cluster.xrdfs("truncate", self.lfn, "3"))
+        self.assertEqual(on_disk.read_text(), "upl")
+        self.assertIsNotNone(cluster.xrdfs("mv", self.lfn, f"{self.lfn}.new"))
+        self.assertIsNotNone(cluster.xrdfs("rm", f"{self.lfn}.new"))
+        self.assertFalse(on_disk.with_name("1.root.new").exists())
+        self.assertIsNotNone(cluster.xrdfs("mkdir", f"{self.folder}/sub"))
+        self.assertIsNotNone(cluster.xrdfs("rmdir", f"{self.folder}/sub"))
+        cluster.xrdfs("prepare", "-s", self.lfn)
+        cluster.xrdfs("xattr", f"{self.folder}/other.root", "list")
+        for request in ("open_write", "stat", "locate", "checksum", "statfs", "modify", "prepare", "xattr"):
+            self.wait_for_metric("requests_total", request=request)
+
     def test_http_rucio_copy(self):
-        self.cluster.put(SITE_B, self.lfn)
+        cluster.put(SITE_B, self.lfn)
         self.rucio.replicas[self.lfn] = [self.a, self.b]
-        status, location = self.cluster.http_get(self.lfn)
-        self.assertIn(status, (302, 307))
-        self.assertTrue(location.startswith(f"https://{self.b}{self.lfn}"), location)
-        context = ssl.create_default_context(cafile=self.folder / "ca/ca.pem")
-        site = http.client.HTTPSConnection(SITE_B, self.cluster.ports[SITE_B], context=context, timeout=30)
-        site.request("GET", location.split(self.b, 1)[1])
+        reply = cluster.http("GET", self.lfn)
+        self.assert_redirect(reply, self.b, self.lfn)
+        context = ssl.create_default_context(cafile=cluster.folder / "ca/ca.pem")
+        site = http.client.HTTPSConnection(SITE_B, cluster.ports[SITE_B], context=context, timeout=30)
+        site.request("GET", reply[1].split(self.b, 1)[1])
         self.assertEqual(site.getresponse().read().decode(), SITE_B)
         site.close()
 
+    def test_http_requests_without_data(self):
+        cluster.put(SITE_B, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.b]
+        self.assert_redirect(cluster.http("HEAD", self.lfn), self.b, self.lfn)
+        # The site returns the checksum.
+        self.assert_redirect(cluster.http("HEAD", self.lfn, Want_Digest="adler32"), self.b, self.lfn)
+        self.assert_redirect(cluster.http("PROPFIND", self.lfn, Depth="0"), self.b, self.lfn)
+        self.wait_for_metric("requests_total", request="stat", result="rucio")
+
+    def test_http_is_read_only(self):
+        self.assertEqual(cluster.http("PUT", self.lfn, Content_Length="0")[0], 403)
+        self.assertEqual(cluster.http("MKCOL", self.folder)[0], 403)
+        self.wait_for_metric("requests_total", request="open_write", result="http_refused")
+        self.wait_for_metric("requests_total", request="modify", result="http_refused")
+
+    def test_http_token(self):
+        endpoint = f"{HTTPS_SITE}:{cluster.token_site.server_address[1]}"
+        self.rucio.replicas[self.lfn] = [endpoint]
+        self.assert_redirect(cluster.http("GET", self.lfn, Authorization="Bearer secret"), endpoint, self.lfn)
+        other = f"{self.folder}/2.root"
+        self.rucio.replicas[other] = [endpoint]
+        self.assertEqual(cluster.http("GET", other, Authorization="Bearer wrong")[0], 502)
+
     def test_http_without_rucio(self):
         self.rucio.down = True
-        self.assertEqual(self.cluster.http_get(self.lfn)[0], 504)
+        self.assertEqual(cluster.http("GET", self.lfn)[0], 504)
 
     def test_http_never_uses_cmsd(self):
-        self.cluster.put(CMSD_SERVER, self.lfn)
-        self.assertEqual(self.cluster.http_get(self.lfn)[0], 502)
+        cluster.put(CMSD_SERVER, self.lfn)
+        self.assertEqual(cluster.http("GET", self.lfn)[0], 502)
 
 
 class ShadowTest(CommonTests, PluginTest):
-    locate = "shadow"
+    @classmethod
+    def setUpClass(cls):
+        cls.audit = cluster.folder / "shadow.jsonl"
+        cls.settings = {
+            "XRD_OPENVERIFY_AUDIT": "1",
+            "XRD_OPENVERIFY_AUDIT_PATH": str(cls.audit),
+            "XRD_OPENVERIFY_LOCATE": "shadow",
+            "XRD_OPENVERIFY_LOCATE_PREFIX": "/store",
+        }
+        super().setUpClass()
+
+    def test_file_that_only_cmsd_finds(self):
+        cluster.put(CMSD_SERVER, self.lfn)
+        self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
+        log = pathlib.Path(f"{self.audit}.locate.jsonl")
+        wait_for("record", lambda: log.exists() and self.lfn in log.read_text(), 20)
+        record, = (r for r in map(json.loads, log.read_text().splitlines()) if r["lfn"] == self.lfn)
+        self.assertEqual((record["cmsd"], record["locator"], record["rucio"]), ("found", "absent", "empty"))
 
     def test_locator_only_compares(self):
-        self.cluster.put(SITE_A, self.lfn)
-        self.assertIsNone(self.cluster.read(self.lfn))
-        wait_for("comparison", lambda: self.cluster.metric(
-            'locator_lookups_total{protocol="root",cmsd="missing",locator="found"}') >= 1)
+        cluster.put(SITE_A, self.lfn)
+        self.assertIsNone(cluster.read(self.lfn))
+        self.wait_for_metric("locator_lookups_total", protocol="root", cmsd="missing", locator="found")
 
     def test_transit(self):
-        self.cluster.put(SITE_B, self.lfn)
-        self.assertEqual(self.cluster.read(self.lfn), SITE_B)
-        wait_for("count", lambda: self.cluster.metric('open_outcome_total{outcome="transit"}') >= 1)
+        cluster.put(SITE_B, self.lfn)
+        self.assertEqual(cluster.read(self.lfn), SITE_B)
+        self.wait_for_metric("open_outcome_total", outcome="transit")
 
     def test_locator_agrees_with_cmsd(self):
-        self.cluster.put(CMSD_SERVER, self.lfn)
-        self.cluster.put(SITE_A, self.lfn)
-        self.assertEqual(self.cluster.read(self.lfn), CMSD_SERVER)
-        wait_for("comparison", lambda: self.cluster.metric(
-            'locator_lookups_total{protocol="root",cmsd="found",locator="found"}') >= 1)
+        cluster.put(CMSD_SERVER, self.lfn)
+        cluster.put(SITE_A, self.lfn)
+        self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
+        self.wait_for_metric("locator_lookups_total", protocol="root", cmsd="found", locator="found")
 
 
 class LiveTest(CommonTests, PluginTest):
-    locate = "live"
+    settings = {"XRD_OPENVERIFY_LOCATE": "live"}
 
     def test_locator_before_cmsd(self):
-        self.cluster.put(SITE_A, self.lfn)
-        self.cluster.put(CMSD_SERVER, self.lfn)
-        self.assertEqual(self.cluster.read(self.lfn), SITE_A)
+        cluster.put(SITE_A, self.lfn)
+        cluster.put(CMSD_SERVER, self.lfn)
+        self.assertEqual(cluster.read(self.lfn), SITE_A)
+
+    def test_directory_of_a_known_file(self):
+        for name in ("1.root", "2.root"):
+            cluster.put(SITE_A, f"{self.folder}/{name}")
+            self.assertEqual(cluster.read(f"{self.folder}/{name}"), SITE_A)
+        self.wait_for_metric("locator_via_total", protocol="root", via="directory", locator="found")
+
+    def test_bad_copy_at_a_site(self):
+        cluster.put(SITE_A, self.lfn, "")
+        cluster.put(SITE_B, self.lfn)
+        self.assertEqual(cluster.read(self.lfn), SITE_B)
+
+    def test_site_with_its_own_paths(self):
+        cluster.put(SITE_A, self.lfn.replace("/store/", "/store/tfc/"))
+        self.assertEqual(cluster.read(self.lfn), SITE_A)
 
     def test_locator_without_rucio(self):
-        self.cluster.put(SITE_B, self.lfn)
+        cluster.put(SITE_B, self.lfn)
         self.rucio.down = True
-        self.assertEqual(self.cluster.read(self.lfn), SITE_B)
+        self.assertEqual(cluster.read(self.lfn), SITE_B)
 
     def test_stat(self):
-        self.cluster.put(SITE_A, self.lfn)
-        server = f"root://{REDIRECTOR}:{self.cluster.ports[REDIRECTOR]}"
-        done = subprocess.run(["xrdfs", server, "stat", self.lfn], capture_output=True, text=True, timeout=90)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertRegex(done.stdout, rf"Size: +{len(SITE_A)}\b")
+        cluster.put(SITE_A, self.lfn)
+        self.assertIn(f"Size:   {len(SITE_A)}", cluster.xrdfs("stat", self.lfn))
+        self.wait_for_metric("requests_total", request="stat", result="locator")
 
-    @needs_full_url_redirects
     def test_http_locator(self):
-        self.cluster.put(SITE_A, self.lfn)
-        status, location = self.cluster.http_get(self.lfn)
-        self.assertIn(status, (302, 307))
-        self.assertTrue(location.startswith(f"https://{self.a}{self.lfn}"), location)
+        cluster.put(SITE_A, self.lfn)
+        self.assert_redirect(cluster.http("GET", self.lfn), self.a, self.lfn)
+
+
+class RestartTest(PluginTest):
+    """Starts while Rucio is down."""
+
+    settings = {"XRD_OPENVERIFY_LOCATE": "live"}
+
+    @classmethod
+    def setUpClass(cls):
+        (cluster.folder / "state/openverify-sites.json").unlink(missing_ok=True)
+        cluster.start_redirector(cls.settings)
+        cluster.stop("xrootd", "redirector")
+        cluster.rucio.down = True
+        cls.addClassCleanup(cluster.stop, "xrootd", "redirector")
+        cluster.start_redirector(cls.settings)
+
+    def test_sites_are_kept(self):
+        self.rucio.down = True
+        cluster.put(SITE_A, self.lfn)
+        self.assertEqual(cluster.read(self.lfn), SITE_A)
+
+
+class OptionsTest(PluginTest):
+    """Prefixes, direct redirects, the audit and the order by country, without the locator."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.audit = cluster.folder / "audit.jsonl"
+        cls.settings = {
+            "XRD_OPENVERIFY_AUDIT": "1",
+            "XRD_OPENVERIFY_AUDIT_INCLUDE_SKIPPED": "1",
+            "XRD_OPENVERIFY_AUDIT_PATH": str(cls.audit),
+            "XRD_OPENVERIFY_AUDIT_TRACE_PERCENT": "100",
+            "XRD_OPENVERIFY_DIRECT_SERVER": "1",
+            "XRD_OPENVERIFY_RUCIO_IGNORE_PREFIX": "/store/ignore",
+            "XRD_OPENVERIFY_RUCIO_SELECT": "geoip",
+            "XRD_OPENVERIFY_SKIP_PREFIX": "/store/skip",
+        }
+        super().setUpClass()
+
+    def records(self, lfn, suffix=""):
+        path = pathlib.Path(f"{self.audit}{suffix}")
+        return [r for r in map(json.loads, path.read_text().splitlines()) if r["lfn"] == lfn]
+
+    def test_ignored_prefix(self):
+        lfn = "/store/ignore/1.root"
+        cluster.put(SITE_A, lfn)
+        cluster.put(CMSD_SERVER, lfn)
+        self.rucio.replicas[lfn] = [self.a]
+        self.assertEqual(cluster.read(lfn), CMSD_SERVER)
+        self.assertEqual([r["reason"] for r in self.records(lfn)], ["skipped"])
+
+    def test_skipped_prefix(self):
+        """There is no check, so the client is sent to an empty file."""
+        lfn = "/store/skip/1.root"
+        cluster.put(CMSD_SERVER, lfn, "")
+        self.assertEqual(cluster.read(lfn), "")
+        self.wait_for_metric("open_outcome_total", outcome="skip")
+        self.assertEqual(self.records(lfn), [])
+
+    def test_audit(self):
+        cluster.put(CMSD_SERVER, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a]
+        self.assertEqual(cluster.read(f"{self.lfn}?tried={SITE_B}&triedrc=ioerr"), CMSD_SERVER)
+        record, = self.records(self.lfn)
+        self.assertEqual((record["reason"], record["disposition"]), ("exhausted", "verified"))
+        self.assertTrue(record["cmsd_host"].endswith(f":{cluster.ports[CMSD_SERVER]}"), record)
+        self.assertTrue(self.records(self.lfn, ".trace.jsonl"))
+        self.assertEqual(self.audit.stat().st_mode & 0o777, 0o600)
+
+    def test_direct_server(self):
+        """The server that cmsd names redirects to site A. The client is sent there at once."""
+        lfn = "/store/moved/1.root"
+        cluster.put(CMSD_SERVER, lfn)
+        cluster.put(SITE_A, lfn)
+        self.assertEqual(cluster.read(lfn, XRD_REDIRECTLIMIT="1"), SITE_A)
+        self.assertTrue(self.records(lfn)[0]["data_server"].startswith(SITE_A))
+
+    def test_client_without_a_country(self):
+        cluster.put(SITE_A, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a]
+        self.assertEqual(cluster.read(self.lfn), SITE_A)
+        self.wait_for_metric("rucio_geo_total", level="unknown")
+
+
+class ObserveTest(PluginTest):
+    """Nothing changes for clients."""
+
+    settings = {"XRD_OPENVERIFY_OBSERVE": "1"}
+
+    def test_rucio_is_not_used(self):
+        cluster.put(SITE_A, self.lfn)
+        cluster.put(CMSD_SERVER, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a]
+        self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
+
+    def test_bad_copy_is_only_counted(self):
+        cluster.put(CMSD_SERVER, self.lfn, "")
+        self.assertEqual(cluster.read(self.lfn), "")
+        self.wait_for_metric("verify_failures_total", reason="openverify_empty_file")
+
+
+class QuarantineTest(PluginTest):
+    settings = {
+        # By default the client library returns the same connection error for 30 minutes without a new attempt.
+        "XRD_STREAMERRORWINDOW": "1",
+        "XRD_OPENVERIFY_EWMA_ALPHA_FAIL": "0.9",
+        "XRD_OPENVERIFY_EWMA_ALPHA_SUCCESS": "0.9",
+        "XRD_OPENVERIFY_MIN_ATTEMPTS": "2",
+        "XRD_OPENVERIFY_PROBE_COOLDOWN": "3",
+    }
+
+    def read_next(self):
+        """A new file each time, with copies at the late site and at site B."""
+        self.count = getattr(self, "count", 0) + 1
+        lfn = f"{self.folder}/{self.count}.root"
+        cluster.put(LATE_SITE, lfn)
+        cluster.put(SITE_B, lfn)
+        self.rucio.replicas[lfn] = [f"{LATE_SITE}:{cluster.ports[LATE_SITE]}", self.b]
+        return cluster.read(lfn)
+
+    def test_bad_site(self):
+        for _ in range(5):
+            self.assertEqual(self.read_next(), SITE_B)
+        self.wait_for_metric("redirects_avoided_total", reason="quarantine")
+        cluster.start("xrootd", "late_site")
+        self.addCleanup(cluster.stop, "xrootd", "late_site")
+        wait_for("recovery of the site", lambda: self.read_next() == LATE_SITE)
+
+
+class LoadTest(PluginTest):
+    settings = {
+        "XRD_OPENVERIFY_MAX_INFLIGHT": "2",
+        "XRD_OPENVERIFY_MAX_INFLIGHT_PER_HOST": "1",
+        "XRD_OPENVERIFY_MAX_WAITERS": "1",
+        "XRD_OPENVERIFY_VERIFY_TIMEOUT": "4",
+    }
+
+    def read_all(self, lfns):
+        with concurrent.futures.ThreadPoolExecutor(len(lfns)) as pool:
+            return list(pool.map(cluster.read, lfns))
+
+    def test_one_check_for_many_clients(self):
+        cluster.put(SITE_A, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a]
+        self.assertEqual(self.read_all([self.lfn] * 20), [SITE_A] * 20)
+        self.wait_for_metric("verify_probes_total", source="rucio", host=SITE_A)
+        time.sleep(2)  # for a count that is not written yet
+        self.assertEqual(cluster.metric("verify_probes_total", source="rucio", host=SITE_A), 1)
+
+    def test_full_queue(self):
+        """Two sites accept connections but never reply, so their checks take all the slots."""
+        good = [f"{self.folder}/good{n}.root" for n in range(6)]
+        slow = [f"{self.folder}/slow{n}.root" for n in range(3)]
+        for lfn in good + slow:
+            cluster.put(SITE_B, lfn)
+            self.rucio.replicas[lfn] = [self.b]
+        with socket.create_server(("127.0.0.8", 0)) as one, socket.create_server(("127.0.0.9", 0)) as two:
+            for lfn, server in zip(slow, (one, two, one)):
+                self.rucio.replicas[lfn].insert(0, "{}:{}".format(*server.getsockname()))
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                first = pool.map(cluster.read, slow[:2])
+                time.sleep(1)
+                # One check per site at a time, so this client gets the other copy. The queue has room for one
+                # client. The others are sent to the site without a check.
+                self.assertEqual(self.read_all(good + slow[2:]), [SITE_B] * 7)
+                self.assertEqual(list(first), [SITE_B] * 2)
+        self.wait_for_metric("redirects_avoided_total", reason="host_busy")
+        self.wait_for_metric("queue_admissions_total", result="queue_full")
+        self.wait_for_metric("open_outcome_total", outcome="rucio_unverified")
 
 
 if __name__ == "__main__":
@@ -423,9 +760,8 @@ if __name__ == "__main__":
         sys.exit("XRootD does not run as root. Use another user.")
     PLUGIN = str(pathlib.Path(sys.argv.pop(1)).resolve(strict=True))
     passed = unittest.main(verbosity=2, exit=False).result.wasSuccessful()
-    for folder in folders:
-        if passed:
-            shutil.rmtree(folder)
-        else:
-            print("Logs:", folder, file=sys.stderr)
+    if cluster and passed:
+        shutil.rmtree(cluster.folder)
+    elif cluster:
+        print("Logs:", cluster.folder, file=sys.stderr)
     sys.exit(not passed)

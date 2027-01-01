@@ -1,5 +1,5 @@
-# Build the plugin and run the unit and integration tests, for the latest xrootd
-# and for the last release of the minor version before it, like publish-rpm.yml.
+# Build the plugin and run the unit and integration tests with the latest xrootd.
+# publish-rpm.yml calls this to run the integration tests with the RPMs of a release.
 
 name: Tests
 
@@ -8,6 +8,12 @@ on:
     branches:
       - master
   pull_request:
+  workflow_call:
+    inputs:
+      rpm:
+        description: Test the RPMs that the calling workflow built
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,7 +24,7 @@ concurrency:
 
 jobs:
   test:
-    name: el${{ matrix.el }}, ${{ matrix.xrootd }} xrootd
+    name: el${{ matrix.el }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container: almalinux:${{ matrix.el }}
@@ -26,7 +32,6 @@ jobs:
       fail-fast: false
       matrix:
         el: ["9", "10"]
-        xrootd: [latest, previous]
     defaults:
       run:
         shell: bash
@@ -34,7 +39,6 @@ jobs:
       - name: Install xrootd and build requirements
         env:
           EL: ${{ matrix.el }}
-          XROOTD: ${{ matrix.xrootd }}
         run: |
           # The priority hides the xrootd packages of EPEL.
           cat > /etc/yum.repos.d/xrootd-stable.repo <<EOF
@@ -47,11 +51,8 @@ jobs:
           EOF
           dnf install -y epel-release dnf-plugins-core
           dnf config-manager --set-enabled crb
-          latest=$(dnf repoquery -q --repo xrootd-stable --latest-limit 1 --qf '%{version}\n' xrootd-server-devel)
-          IFS=. read -r major minor _ <<< "${latest}"
-          if [[ "${XROOTD}" == previous ]]; then minor=$((minor - 1)); fi
           dnf install -y cmake gcc-c++ make libcurl-devel nlohmann-json-devel libmaxminddb-devel geolite2-country \
-            openssl python3 util-linux xrootd-{server,client,server-devel}-"${major}.${minor}.*"
+            openssl python3 util-linux xrootd-{server,client,server-devel}
           rpm -q xrootd-server
 
       - name: Checkout
@@ -60,26 +61,42 @@ jobs:
           persist-credentials: false
 
       - name: Build
+        if: ${{ !inputs.rpm }}
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build build --parallel "$(nproc)"
 
       - name: Unit tests
+        if: ${{ !inputs.rpm }}
         run: ctest --test-dir build --output-on-failure
+
+      - name: Download the RPM
+        if: inputs.rpm
+        uses: actions/download-artifact@v8
+        with:
+          name: openverify-el${{ matrix.el }}
+          path: rpm
+
+      - name: Install the RPM
+        if: inputs.rpm
+        run: dnf install -y ./rpm/*.rpm
 
       # XRootD does not run as root.
       - name: Integration tests
+        env:
+          PLUGIN: ${{ inputs.rpm && '/usr/lib64' || 'build' }}/libXrdOfsOpenVerify.so
         run: |
           useradd tester
-          runuser -u tester -- python3 tests/integration/run.py build/libXrdOfsOpenVerify.so
+          runuser -u tester -- python3 tests/integration/run.py "${PLUGIN}"
 
       - name: Keep the logs of failed tests
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: logs-el${{ matrix.el }}-${{ matrix.xrootd }}
+          name: logs-el${{ matrix.el }}
           path: |
             /tmp/openverify-*/*.cfg
+            /tmp/openverify-*/*.jsonl
             /tmp/openverify-*/*.log
             /tmp/openverify-*/*.prom
           if-no-files-found: ignore

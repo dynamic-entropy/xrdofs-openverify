@@ -20,10 +20,11 @@ python3 tests/integration/run.py build/libXrdOfsOpenVerify.so
 
 The first command runs the unit tests. The second starts a real redirector with the plugin, cmsd, data servers and
 a fake Rucio on loopback addresses, in both locator modes, and reads files with `xrdcp` and HTTP. It needs the
-XRootD server and client packages, `openssl` and a user other than root, and takes less than a minute. Add
-`-k http` to run only the tests with `http` in the name. If a test fails, it keeps the logs of the servers.
+server and client packages of XRootD 6.2 or later, `openssl` and a user other than root, and takes about a minute.
+Add `-k http` to run only the tests with `http` in the name. If a test fails, it keeps the logs of the servers.
 
-GitHub runs both on EL9 and EL10 for every pull request and every push to `master`.
+GitHub runs both on EL9 and EL10 with the latest XRootD, for every pull request and every push to `master`. A
+release is only published if the integration tests pass with its RPMs.
 
 ## Installation
 
