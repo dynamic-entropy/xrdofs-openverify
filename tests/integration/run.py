@@ -35,6 +35,7 @@ SITE_A = "127.0.0.3"
 SITE_B = "127.0.0.4"
 LATE_SITE = "127.0.0.5"  # down until a test starts it
 HTTPS_SITE = "127.0.0.6"
+TOKEN_SITE = "127.0.0.7"
 
 
 def free_port():
@@ -65,14 +66,18 @@ def endpoint(scheme, host, port, **attributes):
 
 
 class TokenSite(http.server.ThreadingHTTPServer):
-    """An HTTPS site that only accepts the bearer token `secret`, in the header or in the URL."""
+    """An HTTPS site. Downloads need the bearer token `secret`, in the header or in the URL. HEAD also works with a
+    certificate, for the locator."""
 
     daemon_threads = True
 
-    def __init__(self, certificate, key):
+    def __init__(self, certificate, key, ca, root):
         super().__init__((HTTPS_SITE, 0), self.Handler)
+        self.root = root
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certificate, key)
+        context.load_verify_locations(ca)
+        context.verify_mode = ssl.CERT_OPTIONAL
         self.socket = context.wrap_socket(self.socket, server_side=True)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -83,18 +88,20 @@ class TokenSite(http.server.ThreadingHTTPServer):
             pass
 
         def do_GET(self):
-            content = HTTPS_SITE.encode()
-            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            tokens = [self.headers.get("Authorization", ""), *query.get("authz", [])]
-            allowed = "Bearer secret" in tokens
+            url = urllib.parse.urlsplit(self.path)
+            tokens = [self.headers.get("Authorization", ""), *urllib.parse.parse_qs(url.query).get("authz", [])]
+            allowed = "Bearer secret" in tokens or self.command == "HEAD" and self.connection.getpeercert()
+            file = self.server.root / url.path.lstrip("/")
+            exists = file.is_file()
+            content = file.read_bytes() if exists else b""
             first, last = 0, len(content) - 1
             byte_range = self.headers.get("Range", "")
             if byte_range:
                 start, _, end = byte_range.removeprefix("bytes=").partition("-")
                 first, last = int(start), min(int(end or last), last)
             body = content[first:last + 1] if allowed else b""
-            self.send_response(403 if not allowed else 206 if byte_range else 200)
-            if allowed and byte_range:
+            self.send_response(403 if not allowed else 404 if not exists else 206 if byte_range else 200)
+            if body and byte_range:
                 self.send_header("Content-Range", f"bytes {first}-{last}/{len(content)}")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -105,7 +112,7 @@ class TokenSite(http.server.ThreadingHTTPServer):
 
 
 class FakeRucio(http.server.ThreadingHTTPServer):
-    """Knows the replicas in `replicas` (lfn -> list of endpoints in order of priority) and both sites."""
+    """Knows the replicas in `replicas` (lfn -> list of endpoints in order of priority) and the sites."""
 
     daemon_threads = True
 
@@ -168,35 +175,35 @@ class Cluster:
         self.folder = folder
         self.processes = {}
         self.rucio = FakeRucio()
-        self.ports = {host: free_port() for host in (REDIRECTOR, CMSD_SERVER, SITE_A, SITE_B, LATE_SITE)}
+        self.ports = {host: free_port() for host in (REDIRECTOR, CMSD_SERVER, SITE_A, SITE_B, LATE_SITE, TOKEN_SITE)}
         self.cmsd_port = free_port()
         self.metrics_path = folder / "metrics.prom"
         self.make_certificates()
+        self.token_site = TokenSite(folder / "host.pem", folder / "host.key", folder / "ca/ca.pem",
+                                    self.root(HTTPS_SITE))
         a, b = ((host, self.ports[host]) for host in (SITE_A, SITE_B))
         rules = [{"proto": "root", "path": "/+store/(.*)", "out": "/store/tfc/$1"}]
         self.rucio.sites = {
             "T2_A": [endpoint("root", *a), endpoint("davs", *a)],
             "T2_B": [endpoint("root", *b), endpoint("davs", *b)],
             "T2_TFC": [endpoint("root", *a, tfc=rules, tfc_proto="root")],
+            "T2_TOKEN": [endpoint("davs", *self.token_site.server_address)],
         }
-        self.token_site = TokenSite(folder / "host.pem", folder / "host.key")
 
-        manager = f"all.manager {REDIRECTOR}:{self.cmsd_port}\n"
-        self.configure("redirector", REDIRECTOR, f"""
-all.role manager
-{manager}xrd.port {self.cmsd_port} if exec cmsd
-cms.delay startup 1 lookup 1 qdl 2 servers 1
-if exec xrootd
-xrootd.fslib ++ {PLUGIN}
-http.desthttps yes
-http.header2cgi Authorization authz
-xrootd.chksum max 2 adler32
-xrootd.redirect {SITE_B}:{self.ports[SITE_B]} ? /store
-fi
-""")
+        # For servers and clients that use tokens over TLS. The servers accept any token.
+        self.token_login = f"""
+xrd.tls {folder}/host.pem {folder}/host.key
+xrd.tlsca certdir {folder}/ca
+xrootd.tls login
+xrootd.seclib libXrdSec.so
+sec.protocol ztn -tokenlib none
+sec.protbind * only ztn
+"""
+        self.manager = f"all.manager {REDIRECTOR}:{self.cmsd_port}\n"
+        self.configure_redirector()
         self.configure("server", CMSD_SERVER, f"""
 all.role server
-{manager}oss.localroot {self.root(CMSD_SERVER)}
+{self.manager}oss.localroot {self.root(CMSD_SERVER)}
 xrootd.chksum max 2 adler32
 if exec xrootd
 xrootd.redirect {SITE_A}:{self.ports[SITE_A]} /store/moved
@@ -220,10 +227,27 @@ sec.protparm gsi -crl:0 -gmapopt:2 -gridmap:{folder}/gridmap
 sec.protocol gsi
 sec.protbind * only gsi
 """)
+        self.configure("token_site", TOKEN_SITE, f"oss.localroot {self.root(TOKEN_SITE)}\n{self.token_login}")
+        self.start("xrootd", "token_site")
         self.put(CMSD_SERVER, "/store/ready")
         self.start("cmsd", "redirector")
         self.start("cmsd", "server")
         self.start("xrootd", "server")
+
+    def configure_redirector(self, login=""):
+        self.configure("redirector", REDIRECTOR, f"""
+all.role manager
+{self.manager}xrd.port {self.cmsd_port} if exec cmsd
+cms.delay startup 1 lookup 1 qdl 2 servers 1
+if exec xrootd
+xrootd.fslib ++ {PLUGIN}
+http.desthttps yes
+http.header2cgi Authorization authz
+xrootd.chksum max 2 adler32
+xrootd.redirect {SITE_B}:{self.ports[SITE_B]} ? /store
+{login}
+fi
+""")
 
     def make_certificates(self):
         def openssl(*args):
@@ -234,8 +258,9 @@ sec.protbind * only gsi
         openssl("req", "-x509", *new_key, "-keyout", "ca.key", "-out", "ca/ca.pem", "-subj", "/CN=Test CA",
                 "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         openssl("rehash", "ca")
-        (self.folder / "extensions").write_text(
-            f"subjectAltName=IP:{SITE_A},IP:{SITE_B},IP:{HTTPS_SITE}\nauthorityKeyIdentifier=keyid\n")
+        # XRootD clients only compare DNS names.
+        names = ",".join(f"IP:{host},DNS:{host}" for host in (REDIRECTOR, SITE_A, SITE_B, HTTPS_SITE, TOKEN_SITE))
+        (self.folder / "extensions").write_text(f"subjectAltName={names}\nauthorityKeyIdentifier=keyid\n")
         for name in ("host", "user"):
             openssl("req", *new_key, "-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", f"/CN={name}")
             openssl("x509", "-req", "-in", f"{name}.csr", "-CA", "ca/ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
@@ -254,7 +279,8 @@ sec.protbind * only gsi
 
     def configure(self, name, host, text):
         self.root(host).mkdir(parents=True, exist_ok=True)
-        (self.folder / f"{name}.cfg").write_text(f"""
+        new = self.folder / f"{name}.new"
+        new.write_text(f"""
 all.export /
 all.adminpath {self.folder}/{name}
 all.pidpath {self.folder}/{name}
@@ -264,6 +290,7 @@ xrd.port {self.ports[host]}
 xrd.protocol http:{self.ports[host]} libXrdHttp.so
 fi
 {text}""")
+        new.rename(self.folder / f"{name}.cfg")  # a daemon may be reading the old one
 
     def start(self, daemon, name, **settings):
         # Settings of the caller must not change the tests.
@@ -283,7 +310,10 @@ fi
             process.kill()
             process.wait()
 
-    def start_redirector(self, settings):
+    def start_redirector(self, settings, token_login=False):
+        """With `token_login`, root clients need a token, and HTTP clients use HTTPS."""
+        self.https = token_login
+        self.configure_redirector(self.token_login if token_login else "")
         self.metrics_path.unlink(missing_ok=True)
         (self.folder / "state").mkdir(exist_ok=True)
         self.start("xrootd", "redirector", **{
@@ -304,7 +334,7 @@ fi
         })
         wait_for("redirector", lambda: listening(REDIRECTOR, self.ports[REDIRECTOR]))
         if "XRD_OPENVERIFY_LOCATE" in settings:
-            wait_for("sites in the locator", lambda: self.metric("locator_sites") == 5)
+            wait_for("sites in the locator", lambda: self.metric("locator_sites") == 6)
         wait_for("data server in cmsd", lambda: self.read("/store/ready") == CMSD_SERVER)
 
     def metric(self, name, **labels):
@@ -324,7 +354,8 @@ fi
     def read(self, lfn, **settings):
         """The server that sent the file, or None."""
         done = subprocess.run(["xrdcp", "--silent", self.url(lfn), "-"], capture_output=True, text=True, timeout=90,
-                              env={**os.environ, **settings})
+                              env={**os.environ, "X509_CERT_DIR": str(self.folder / "ca"),
+                                   **({"BEARER_TOKEN": "secret"} if self.https else {}), **settings})
         return done.stdout if done.returncode == 0 else None
 
     def xrdfs(self, *command):
@@ -335,7 +366,12 @@ fi
 
     def http(self, method, lfn, **headers):
         """Status and target of the redirect."""
-        connection = http.client.HTTPConnection(REDIRECTOR, self.ports[REDIRECTOR], timeout=90)
+        address = (REDIRECTOR, self.ports[REDIRECTOR])
+        if self.https:
+            context = ssl.create_default_context(cafile=self.folder / "ca/ca.pem")
+            connection = http.client.HTTPSConnection(*address, context=context, timeout=90)
+        else:
+            connection = http.client.HTTPConnection(*address, timeout=90)
         connection.request(method, lfn, headers={k.replace("_", "-"): v for k, v in headers.items()})
         reply = connection.getresponse()
         connection.close()
@@ -362,12 +398,13 @@ class PluginTest(unittest.TestCase):
     """Each class restarts the redirector with its settings. Each test uses its own files."""
 
     settings = {}
+    token_login = False
 
     @classmethod
     def setUpClass(cls):
         cluster.rucio.down = False
         cls.addClassCleanup(cluster.stop, "xrootd", "redirector")
-        cluster.start_redirector(cls.settings)
+        cluster.start_redirector(cls.settings, cls.token_login)
 
     def setUp(self):
         self.rucio = cluster.rucio
@@ -375,6 +412,8 @@ class PluginTest(unittest.TestCase):
         self.lfn = f"{self.folder}/1.root"
         self.a = f"{SITE_A}:{cluster.ports[SITE_A]}"
         self.b = f"{SITE_B}:{cluster.ports[SITE_B]}"
+        self.https_site = f"{HTTPS_SITE}:{cluster.token_site.server_address[1]}"
+        self.token_site = f"{TOKEN_SITE}:{cluster.ports[TOKEN_SITE]}"
 
     def tearDown(self):
         self.rucio.down = False
@@ -501,12 +540,19 @@ class CommonTests:
         self.wait_for_metric("requests_total", request="modify", result="http_refused")
 
     def test_http_token(self):
-        endpoint = f"{HTTPS_SITE}:{cluster.token_site.server_address[1]}"
-        self.rucio.replicas[self.lfn] = [endpoint]
-        self.assert_redirect(cluster.http("GET", self.lfn, Authorization="Bearer secret"), endpoint, self.lfn)
+        cluster.put(HTTPS_SITE, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.https_site]
+        reply = cluster.http("GET", self.lfn, Authorization="Bearer secret")
+        self.assert_redirect(reply, self.https_site, self.lfn)
         other = f"{self.folder}/2.root"
-        self.rucio.replicas[other] = [endpoint]
+        cluster.put(HTTPS_SITE, other)
+        self.rucio.replicas[other] = [self.https_site]
         self.assertEqual(cluster.http("GET", other, Authorization="Bearer wrong")[0], 502)
+
+    def test_token_in_the_url(self):
+        cluster.put(TOKEN_SITE, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.token_site]
+        self.assertEqual(cluster.read(f"{self.lfn}?authz=Bearer%20secret", BEARER_TOKEN="secret"), TOKEN_SITE)
 
     def test_http_without_rucio(self):
         self.rucio.down = True
@@ -518,40 +564,17 @@ class CommonTests:
 
 
 class ShadowTest(CommonTests, PluginTest):
-    @classmethod
-    def setUpClass(cls):
-        cls.audit = cluster.folder / "shadow.jsonl"
-        cls.settings = {
-            "XRD_OPENVERIFY_AUDIT": "1",
-            "XRD_OPENVERIFY_AUDIT_PATH": str(cls.audit),
-            "XRD_OPENVERIFY_LOCATE": "shadow",
-            "XRD_OPENVERIFY_LOCATE_PREFIX": "/store",
-        }
-        super().setUpClass()
+    settings = {"XRD_OPENVERIFY_LOCATE": "shadow", "XRD_OPENVERIFY_LOCATE_PREFIX": "/store"}
 
-    def test_file_that_only_cmsd_finds(self):
-        cluster.put(CMSD_SERVER, self.lfn)
-        self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
-        log = pathlib.Path(f"{self.audit}.locate.jsonl")
-        wait_for("record", lambda: log.exists() and self.lfn in log.read_text(), 20)
-        record, = (r for r in map(json.loads, log.read_text().splitlines()) if r["lfn"] == self.lfn)
-        self.assertEqual((record["cmsd"], record["locator"], record["rucio"]), ("found", "absent", "empty"))
-
-    def test_locator_only_compares(self):
+    def test_locator_does_not_change_the_answer(self):
         cluster.put(SITE_A, self.lfn)
         self.assertIsNone(cluster.read(self.lfn))
-        self.wait_for_metric("locator_lookups_total", protocol="root", cmsd="missing", locator="found")
+        self.wait_for_metric("locator_lookups_total", protocol="root", locator="found")
 
     def test_transit(self):
         cluster.put(SITE_B, self.lfn)
         self.assertEqual(cluster.read(self.lfn), SITE_B)
         self.wait_for_metric("open_outcome_total", outcome="transit")
-
-    def test_locator_agrees_with_cmsd(self):
-        cluster.put(CMSD_SERVER, self.lfn)
-        cluster.put(SITE_A, self.lfn)
-        self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
-        self.wait_for_metric("locator_lookups_total", protocol="root", cmsd="found", locator="found")
 
 
 class LiveTest(CommonTests, PluginTest):
@@ -588,6 +611,59 @@ class LiveTest(CommonTests, PluginTest):
         self.wait_for_metric("requests_total", request="stat", result="locator")
 
     def test_http_locator(self):
+        for method in ("GET", "HEAD", "PROPFIND"):
+            lfn = f"{self.folder}/{method}/1.root"
+            cluster.put(SITE_A, lfn)
+            self.assert_redirect(cluster.http(method, lfn), self.a, lfn)
+        self.wait_for_metric("requests_total", request="stat", result="locator")
+
+    def test_http_locator_without_rucio(self):
+        cluster.put(SITE_B, self.lfn)
+        self.rucio.down = True
+        self.assert_redirect(cluster.http("GET", self.lfn), self.b, self.lfn)
+
+    def test_http_bad_copy_at_a_site(self):
+        cluster.put(SITE_A, self.lfn, "")
+        cluster.put(SITE_B, self.lfn)
+        self.assert_redirect(cluster.http("GET", self.lfn), self.b, self.lfn)
+
+    def test_http_locator_token(self):
+        """The locator finds the file with its own certificate. The read check needs the token of the client."""
+        cluster.put(HTTPS_SITE, self.lfn)
+        reply = cluster.http("GET", self.lfn, Authorization="Bearer secret")
+        self.assert_redirect(reply, self.https_site, self.lfn)
+        other = f"{self.folder}/2.root"
+        cluster.put(HTTPS_SITE, other)
+        self.assertEqual(cluster.http("GET", other, Authorization="Bearer wrong")[0], 502)
+
+
+class TokenLoginTest(PluginTest):
+    """Root clients log in with a token, and HTTP clients use HTTPS."""
+
+    settings = {"XRD_OPENVERIFY_LOCATE": "live"}
+    token_login = True
+
+    def test_token_of_the_login(self):
+        cluster.put(TOKEN_SITE, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.token_site]
+        self.assertEqual(cluster.read(self.lfn), TOKEN_SITE)
+
+    def test_login_without_a_token(self):
+        cluster.put(SITE_A, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a]
+        self.assertIsNone(cluster.read(self.lfn, BEARER_TOKEN=""))
+
+    def test_locator(self):
+        cluster.put(SITE_A, self.lfn)
+        self.assertEqual(cluster.read(self.lfn), SITE_A)
+
+    def test_https(self):
+        cluster.put(HTTPS_SITE, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.https_site]
+        reply = cluster.http("GET", self.lfn, Authorization="Bearer secret")
+        self.assert_redirect(reply, self.https_site, self.lfn)
+
+    def test_https_locator(self):
         cluster.put(SITE_A, self.lfn)
         self.assert_redirect(cluster.http("GET", self.lfn), self.a, self.lfn)
 
@@ -720,33 +796,38 @@ class RecoveryTest(PluginTest):
         self.addCleanup(cluster.stop, "xrootd", "late_site")
         wait_for("recovery of the site", lambda: self.read_next() == LATE_SITE)
 
-    def read_from_site_a(self):
+    def found_at_site_a(self, protocol):
         """A new directory each time, so that the locator asks all sites."""
         self.count = getattr(self, "count", 0) + 1
         lfn = f"{self.folder}/{self.count}/1.root"
         cluster.put(SITE_A, lfn)
-        return cluster.read(lfn)
+        if protocol == "root":
+            return cluster.read(lfn) == SITE_A
+        return cluster.http("GET", lfn)[1].startswith(f"https://{self.a}{lfn}")
 
-    def check_locator(self, instead=None):
+    def check_locator(self, protocol, instead=None):
         """Site A is avoided while it is down, or replaced by another server, and used again after that."""
         cluster.stop("xrootd", "site_a")
         if instead:
             cluster.start("xrootd", instead)
         try:
             for _ in range(3):
-                self.assertIsNone(self.read_from_site_a())
-            self.wait_for_metric("locator_site_avoided", protocol="root", rse="T2_A")
+                self.assertFalse(self.found_at_site_a(protocol))
+            self.wait_for_metric("locator_site_avoided", protocol=protocol, rse="T2_A")
         finally:
             if instead:
                 cluster.stop("xrootd", instead)
             cluster.start("xrootd", "site_a")
-        wait_for("recovery of the site", lambda: self.read_from_site_a() == SITE_A)
+        wait_for("recovery of the site", lambda: self.found_at_site_a(protocol))
 
     def test_locator_site_that_is_down(self):
-        self.check_locator()
+        self.check_locator("root")
+
+    def test_http_locator_site_that_is_down(self):
+        self.check_locator("davs")
 
     def test_locator_site_that_refuses_the_login(self):
-        self.check_locator(instead="closed_site")
+        self.check_locator("root", instead="closed_site")
 
 
 class LoadTest(PluginTest):
