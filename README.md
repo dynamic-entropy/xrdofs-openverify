@@ -1,7 +1,8 @@
 # XrdOfsOpenVerify
 
 An XRootD `XrdSfsFileSystem` plugin that wraps the native filesystem and
-intercepts file open decisions to verify the file's integrity.
+checks that a copy can be read before it sends a client there. The check opens
+the file and reads its first and last byte. It compares no checksum.
 
 ## Build
 
@@ -139,7 +140,7 @@ Ignore-prefix alone does **not** stop hammering. Put `/store/test/xrootd` on `SK
 
 3. **Verify cache is `(host:port, path)`** with ~15s negative / 120s positive TTL. The path includes the site wrapper, so Wisconsin vs Nebraska vs CIEMAT are different keys for the same file. **Same-key repeats are cached:** one `(xrootd.unl.edu:1094, /store/test/xrootd/T2_US_Wisconsin/...)` is probed on miss, then negative for ~15s; 5Hz client retries of that exact key are `negative_cache` / single-flight, not 5 XrdCl opens per second. A 5Hz line at a regional (or on the `/store/test/xrootd` prefix) is **fan-out**: ETF opens every `<SITE>` wrapper in parallel; each wrapper is a different path and usually locates the **same** regional first. N site keys × ~1 probe per 15s is several Hz at UNL/FNAL.
 
-4. **Quarantine runs before verify cache.** `AvoidSite` in the cmsd loop never consults the verify cache. A hot regional can be skipped on EWMA and still re-probed after cooldown.
+4. **The verify cache comes before quarantine.** Quarantine only applies if the cache has no result for the key. So a wrapper that was not checked recently is skipped at a hot regional, which is probed again after the cooldown.
 
 5. **`tried=` dialect mismatch.** OpenVerify injects `host:port`; clients often send `+NNhostname`. cmsd frequently returns the **same regional** again (`ov_tried=unl,unl,unl`), so the 3-cap does not walk the tree.
 
