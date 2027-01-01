@@ -204,6 +204,36 @@ void Test_OneBroadcastPerDirectory() {
            "an HTTP client gets its own check, at the known site");
 }
 
+void Test_AllCopiesAreFound() {
+    Fixture f;
+    f.prober.content["A"] = {"/store/user/u/d/1", "/store/user/u/d/2"};
+    f.prober.content["B"] = {"/store/user/u/d/1/x"};
+    f.prober.content["C"] = f.prober.content["A"];
+    f.Count("/store/user/u/d/1");
+    Expect(f.last.rse == "A" && f.last.others.size() == 1, "both copies, but not the directory with that name");
+    Expect(f.last.others.at(0).rse == "C" && f.last.others.at(0).pfn == "root://C:1094//store/user/u/d/1" &&
+               f.last.others.at(0).host == "C" && f.last.others.at(0).port == 1094,
+           "the other copy");
+    f.Count("/store/user/u/d/1");
+    Expect(f.last.via == Via::FileCache && f.last.others.size() == 1, "they are remembered");
+    Expect(f.Count("/store/user/u/d/2") == 2 && f.last.others.size() == 1, "the directory has two sites");
+}
+
+void Test_TheOtherCopiesCanBeLate() {
+    auto prober = std::make_unique<HangingProber>();
+    OpenVerifyLocatorConfig config;
+    config.more_copies = std::chrono::milliseconds(50);
+    OpenVerifyLocator locator(*prober, config);
+    locator.SetSites({Site("A"), Site("D")});
+    prober->content["A"] = {"/store/user/u/d/1"};
+    const auto start = OpenVerifyLocator::Clock::now();
+    const auto result = locator.Locate("/store/user/u/d/1", false);
+    const auto time = OpenVerifyLocator::Clock::now() - start;
+    Expect(result.rse == "A" && result.others.empty(), "the copy that answered");
+    Expect(time >= config.more_copies && time < config.timeout / 2, "a silent site only costs the short wait");
+    prober.reset();  // before the locator
+}
+
 void Test_WrongHintStillFindsTheFile() {
     Fixture f;
     f.prober.content["B"] = {"/store/user/u/d1/1"};
@@ -806,6 +836,8 @@ int main() {
     Test_SiteNames();
     Test_Paths();
     Test_OneBroadcastPerDirectory();
+    Test_AllCopiesAreFound();
+    Test_TheOtherCopiesCanBeLate();
     Test_WrongHintStillFindsTheFile();
     Test_MissingFiles();
     Test_MissingEntriesExpire();

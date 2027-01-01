@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <unordered_set>
 
 #include "OpenVerifyAudit.hh"
 #include "OpenVerifyRucio.hh"
@@ -412,8 +413,11 @@ void OpenVerifyLocateService::RecordComparison(const Job& job, const OpenVerifyL
     const char* site = "unknown";
     if (job.cmsd == OpenVerifyCmsdAnswer::Found && found && !result.redirector) {
         const auto [server, server_port] = Endpoint(job.data_server);
-        site = OpenVerifyCompareServer({result.host, result.host + ":" + std::to_string(result.port)}, server,
-                                       server_port);
+        std::unordered_set<std::string> hosts{result.host, result.host + ":" + std::to_string(result.port)};
+        for (const auto& copy : result.others) {
+            hosts.insert({copy.host, copy.host + ":" + std::to_string(copy.port)});
+        }
+        site = OpenVerifyCompareServer(hosts, server, server_port);
         m_metrics.RecordLocateSite(site);
     }
     m_metrics.RecordLocateComparison(job.davs, job.rucio, job.lfn, job.cmsd, static_cast<int>(result.status), cached);

@@ -312,6 +312,8 @@ How it works:
   new directory.
 - A file that is not at the expected site is looked for at all sites. If no site has it, one stat of its
   directory at every site tells where later files of that directory can be (5 minutes).
+- After the first site that has the file, it waits up to 0.3 seconds for others (0.6.4+). It remembers up to 4 sites
+  for each directory.
 - A search ends when a site has the file, when all sites have replied, or after `XRD_OPENVERIFY_LOCATE_TIMEOUT`.
   For a missing file, the search for its directory follows, but a client does not wait for that.
 - Only "yes" and "no" count (0.6.1+). Sites that refuse, fail or do not reply in time are ignored. A missing file is
@@ -325,6 +327,8 @@ In live mode:
 
 - Files are looked for when Rucio has no copy, when none of its copies could be read, when the Rucio lookup
   failed, and for paths in `RUCIO_IGNORE_PREFIX`. Paths in `SKIP_PREFIX` still go to cmsd.
+- If more than one site has the file, the order is the one of `XRD_OPENVERIFY_RUCIO_SELECT` (0.6.4+). With `geoip`, the
+  client goes to a site in its country or continent if there is one.
 - A file that was found is checked like a Rucio copy before the client is sent there. At most 3 sites are tried.
   Sites in the client's `tried=` and sites that just failed the check are not asked.
 - An open waits up to 2 seconds. If the search still runs, the client is told to come back after 2 seconds and

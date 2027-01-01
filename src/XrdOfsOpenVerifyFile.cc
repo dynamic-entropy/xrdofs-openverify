@@ -457,12 +457,26 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
             failed = ParseTriedHosts(("tried=" + tried_hosts).c_str());
             located = m_locate->Find(pathStr, rucio_only, rejected, deadline);
             if (located.state != State::Done || located.location.status != OpenVerifyLocation::Status::Found) break;
-            ++locator_sites_tried;
-            const auto host = BracketIpv6Host(NormalizeHostForXrdCl(located.location.host));
-            tryCopy("locator", host, located.location.port, located.location.pfn);
-            if (accepted) {
-                if (fallback.trace) fallback.gateway = host + ":" + std::to_string(located.location.port);
-            } else {
+            std::vector<OpenVerifyRucioCandidate> copies;
+            const auto add = [&](const OpenVerifyCopy& copy) {
+                auto& candidate = copies.emplace_back();
+                candidate.host = BracketIpv6Host(NormalizeHostForXrdCl(copy.host));
+                candidate.port = copy.port;
+                candidate.pfn = copy.pfn;
+                candidate.rse = copy.rse;
+            };
+            add(located.location);
+            for (const auto& copy : located.location.others) add(copy);
+            m_rucio.Order(copies, OpenVerifyClientAddress(client));
+            for (const auto& copy : copies) {
+                if (locator_sites_tried == kMaxLocatorSites) break;
+                ++locator_sites_tried;
+                tryCopy("locator", copy.host, copy.port, copy.pfn);
+                if (!accepted) continue;
+                if (fallback.trace) fallback.gateway = copy.host + ":" + std::to_string(copy.port);
+                break;
+            }
+            if (!accepted) {
                 m_locate->Forget(pathStr, rucio_only);
                 located.location.status = OpenVerifyLocation::Status::Unknown;  // for the comparison with cmsd
             }

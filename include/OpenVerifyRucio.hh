@@ -106,6 +106,9 @@ class OpenVerifyRucio {
     OpenVerifyRucioListResult ListReplicas(const std::string& lfn, const std::string& scheme,
                                            const std::string& client_ip);
 
+    // Puts candidates in the order in which this client should try them.
+    void Order(std::vector<OpenVerifyRucioCandidate>& candidates, const std::string& client_ip) const;
+
     // Body of an authenticated GET below the Rucio URL. Empty on any error.
     std::optional<std::string> Get(const std::string& path);
 
@@ -116,7 +119,6 @@ class OpenVerifyRucio {
     bool EnsureAuthToken(bool force_refresh);
     OpenVerifyRucioListResult DoListReplicas(const std::string& lfn, const std::string& scheme,
                                              const std::string& client_ip, const std::string& token);
-    void ApplySelector(OpenVerifyRucioListResult& result, const std::string& client_ip) const;
     // After curl_easy_perform: TCP/handle reuse + pool size snapshot.
     void ObserveCurl(const OpenVerifyRucioCurlPool::Handle& handle);
 

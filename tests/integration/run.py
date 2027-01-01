@@ -65,6 +65,24 @@ def endpoint(scheme, host, port, **attributes):
             "extended_attributes": attributes}
 
 
+def country_database(country):
+    """A MaxMind database with one node, so that every IPv4 address is in this country."""
+    def text(value):
+        return bytes([0x40 + len(value)]) + value.encode()
+
+    def short(value):
+        return bytes([0xA1, value])
+
+    data = b"\xe1" + text("country") + b"\xe1" + text("iso_code") + text(country)
+    metadata = {"node_count": b"\xc1\x01", "record_size": short(24), "ip_version": short(4),
+                "binary_format_major_version": short(2), "binary_format_minor_version": short(0),
+                "build_epoch": b"\x01\x02\x01", "database_type": text("Test"), "languages": b"\x00\x04",
+                "description": b"\xe0"}
+    # Both records point to the start of the data, after 16 zeros.
+    return (b"\x00\x00\x11" * 2 + bytes(16) + data + b"\xab\xcd\xefMaxMind.com" + bytes([0xE0 + len(metadata)])
+            + b"".join(text(key) + value for key, value in metadata.items()))
+
+
 class TokenSite(http.server.ThreadingHTTPServer):
     """An HTTPS site. Downloads need the bearer token `secret`, in the header or in the URL. HEAD also works with a
     certificate, for the locator."""
@@ -184,8 +202,8 @@ class Cluster:
         a, b = ((host, self.ports[host]) for host in (SITE_A, SITE_B))
         rules = [{"proto": "root", "path": "/+store/(.*)", "out": "/store/tfc/$1"}]
         self.rucio.sites = {
-            "T2_A": [endpoint("root", *a), endpoint("davs", *a)],
-            "T2_B": [endpoint("root", *b), endpoint("davs", *b)],
+            "T2_DE_A": [endpoint("root", *a), endpoint("davs", *a)],
+            "T2_US_B": [endpoint("root", *b), endpoint("davs", *b)],
             "T2_TFC": [endpoint("root", *a, tfc=rules, tfc_proto="root")],
             "T2_TOKEN": [endpoint("davs", *self.token_site.server_address)],
         }
@@ -668,6 +686,45 @@ class TokenLoginTest(PluginTest):
         self.assert_redirect(cluster.http("GET", self.lfn), self.a, self.lfn)
 
 
+class CountryTest(PluginTest):
+    """All clients are in the US, like site B."""
+
+    @classmethod
+    def setUpClass(cls):
+        database = cluster.folder / "countries.mmdb"
+        database.write_bytes(country_database("US"))
+        cls.settings = {
+            "XRD_OPENVERIFY_GEOIP_DB": str(database),
+            "XRD_OPENVERIFY_LOCATE": "live",
+            "XRD_OPENVERIFY_RUCIO_SELECT": "geoip",
+        }
+        super().setUpClass()
+
+    def new_file(self, number, *sites):
+        """A new directory each time, so that the locator asks all sites."""
+        lfn = f"{self.folder}/{number}/1.root"
+        for site in sites:
+            cluster.put(site, lfn)
+        return lfn
+
+    def test_locator(self):
+        for number in range(5):
+            self.assertEqual(cluster.read(self.new_file(number, SITE_A, SITE_B)), SITE_B)
+
+    def test_http_locator(self):
+        for number in range(5):
+            lfn = self.new_file(number, SITE_A, SITE_B)
+            self.assert_redirect(cluster.http("GET", lfn), self.b, lfn)
+
+    def test_no_copy_in_the_country(self):
+        self.assertEqual(cluster.read(self.new_file(0, SITE_A)), SITE_A)
+
+    def test_bad_copy_in_the_country(self):
+        cluster.put(SITE_B, self.lfn, "")
+        cluster.put(SITE_A, self.lfn)
+        self.assertEqual(cluster.read(self.lfn), SITE_A)
+
+
 class RestartTest(PluginTest):
     """Starts while Rucio is down."""
 
@@ -813,7 +870,7 @@ class RecoveryTest(PluginTest):
         try:
             for _ in range(3):
                 self.assertFalse(self.found_at_site_a(protocol))
-            self.wait_for_metric("locator_site_avoided", protocol=protocol, rse="T2_A")
+            self.wait_for_metric("locator_site_avoided", protocol=protocol, rse="T2_DE_A")
         finally:
             if instead:
                 cluster.stop("xrootd", instead)

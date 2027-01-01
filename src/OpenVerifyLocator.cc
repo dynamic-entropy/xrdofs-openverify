@@ -1,7 +1,6 @@
 #include "OpenVerifyLocator.hh"
 
 #include <algorithm>
-#include <tuple>
 
 #include "OpenVerifyUrl.hh"
 
@@ -151,8 +150,7 @@ size_t OpenVerifyLocator::Ask(const std::shared_ptr<Wave>& wave, const Sites& si
     return targets.size();
 }
 
-void OpenVerifyLocator::Remember(const OpenVerifyLocateRequest& request, const OpenVerifyLocation& result,
-                                 const OpenVerifySite* site) {
+void OpenVerifyLocator::Remember(const OpenVerifyLocateRequest& request, const OpenVerifyLocation& result) {
     const auto& [lfn, davs, exclude, wait, settled] = request;
     const auto now = Clock::now();
     const bool found = result.status == OpenVerifyLocation::Status::Found;
@@ -162,14 +160,14 @@ void OpenVerifyLocator::Remember(const OpenVerifyLocateRequest& request, const O
     std::lock_guard<std::mutex> lock(m_mutex);
     m_files.Put(FileKey(request), std::move(cached), now + (exists ? m_config.found_ttl : m_config.missing_ttl));
     // The site behind a redirector is not known, so it says nothing about the other files.
-    if (!found || (!davs && site->root_is_redirector)) return;
+    if (!found || result.redirector) return;
     auto promote = [&](OpenVerifyTtlLru<Names>& map, const std::string& key) {
-        Names names{site->rse};
-        if (const auto* old = map.Get(key, now)) {
-            for (const auto& name : *old) {
-                if (name != site->rse && names.size() < kMaxNames) names.push_back(name);
-            }
-        }
+        Names names{result.rse};
+        const auto add = [&](const std::string& name) {
+            if (names.size() < kMaxNames && !Contains(names, name)) names.push_back(name);
+        };
+        for (const auto& copy : result.others) add(copy.rse);
+        if (const auto* old = map.Get(key, now)) std::for_each(old->begin(), old->end(), add);
         map.Put(key, std::move(names), now + m_config.directory_ttl);
     };
     promote(m_directories, Parent(lfn));
@@ -232,17 +230,28 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
     }
 
     if (!rse.empty()) {
-        const auto site = std::find_if(sites->begin(), sites->end(), [&](const auto& s) { return s.rse == rse; });
+        const auto find = [&](const std::string& name) -> const OpenVerifySite& {
+            return *std::find_if(sites->begin(), sites->end(), [&](const auto& s) { return s.rse == name; });
+        };
+        const auto copy_at = [&](const std::string& name) {
+            const auto& protocol = *find(name).Protocol(davs);
+            const auto [host, port] = Endpoint(protocol, lfn);
+            return OpenVerifyCopy{name, protocol.Pfn(lfn), host, port};
+        };
+        static_cast<OpenVerifyCopy&>(result) = copy_at(rse);
+        result.redirector = redirector(find(rse));
+        if (result.redirector) result.via = Via::Redirector;
+        // The client can be closer to another copy.
+        if (!result.redirector) wave->Wait(Until::AllAnswered, Clock::now() + m_config.more_copies);
         {
             std::lock_guard<std::mutex> lock(wave->mutex);
             result.status = Contains(wave->directories, rse) ? Status::Directory : Status::Found;
+            for (const auto& name : wave->found) {
+                if (name == rse || result.redirector || Contains(wave->directories, name)) continue;
+                result.others.push_back(copy_at(name));
+            }
         }
-        result.rse = rse;
-        result.redirector = redirector(*site);
-        if (result.redirector) result.via = Via::Redirector;
-        result.pfn = site->Protocol(davs)->Pfn(lfn);
-        std::tie(result.host, result.port) = Endpoint(*site->Protocol(davs), lfn);
-        Remember(request, result, &*site);
+        Remember(request, result);
         return result;
     }
 
@@ -260,7 +269,7 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
     }
     // The other sites are ignored: some site nearly always fails. If most of them do, the problem is probably here.
     result.status = endpoints && result.undecided.size() * 2 <= endpoints ? Status::Absent : Status::Unknown;
-    Remember(request, result, nullptr);
+    Remember(request, result);
     if (request.settled) request.settled(result);
     if (checked) return result;
 

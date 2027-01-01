@@ -611,12 +611,8 @@ OpenVerifyRucioListResult OpenVerifyRucio::DoListReplicas(const std::string& lfn
     return result;
 }
 
-void OpenVerifyRucio::ApplySelector(OpenVerifyRucioListResult& result, const std::string& client_ip) const {
-    if (result.status == OpenVerifyRucioLookupResult::Ok && m_selector && !result.candidates.empty()) {
-        OpenVerifyRucioSelectContext ctx;
-        ctx.client_ip = client_ip;
-        m_selector->Order(result.candidates, ctx);
-    }
+void OpenVerifyRucio::Order(std::vector<OpenVerifyRucioCandidate>& candidates, const std::string& client_ip) const {
+    if (m_selector && !candidates.empty()) m_selector->Order(candidates, {client_ip});
 }
 
 OpenVerifyRucioListResult OpenVerifyRucio::ListReplicas(const std::string& lfn, const std::string& scheme,
@@ -647,7 +643,7 @@ OpenVerifyRucioListResult OpenVerifyRucio::ListReplicas(const std::string& lfn, 
             result.evidence = cached.evidence;
             result.candidates = cached.candidates;
             result.from_cache = true;
-            ApplySelector(result, client_ip);
+            Order(result.candidates, client_ip);
             return result;
         }
     }
@@ -678,7 +674,7 @@ OpenVerifyRucioListResult OpenVerifyRucio::ListReplicas(const std::string& lfn, 
         m_list_cache->Put(lfn, scheme, result.status, result.candidates, std::chrono::steady_clock::now(),
                           result.evidence);
     }
-    ApplySelector(result, client_ip);
+    Order(result.candidates, client_ip);
     return result;
 }
 

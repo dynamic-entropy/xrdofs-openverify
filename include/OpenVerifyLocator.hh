@@ -78,8 +78,9 @@ class OpenVerifyTtlLru {
 };
 
 struct OpenVerifyLocatorConfig {
-    std::chrono::milliseconds head_start{300};  // for the likely sites, before the others are asked
-    std::chrono::milliseconds timeout{5000};    // from the start of a search. A later answer counts as no reply
+    std::chrono::milliseconds head_start{300};   // for the likely sites, before the others are asked
+    std::chrono::milliseconds more_copies{300};  // for other sites to answer, after the first one that has the file
+    std::chrono::milliseconds timeout{5000};     // from the start of a search. A later answer counts as no reply
     std::chrono::seconds found_ttl{1800};
     std::chrono::seconds missing_ttl{30};
     std::chrono::seconds directory_ttl{24 * 3600};
@@ -92,7 +93,15 @@ struct OpenVerifyLocatorConfig {
     std::function<void(const std::string& rse, bool davs, OpenVerifyStatAnswer answer)> on_answer{};
 };
 
-struct OpenVerifyLocation {
+struct OpenVerifyCopy {
+    std::string rse;
+    std::string pfn;
+    std::string host;
+    int port{-1};
+};
+
+// The copy is at the site that answered first.
+struct OpenVerifyLocation : OpenVerifyCopy {
     // Absent: not found, and at least half of all sites said no. Unknown: not found, and fewer said no.
     // Directory: the path is not a file. HEAD requests cannot tell.
     enum class Status { Found, Absent, Unknown, Directory, Count };
@@ -101,10 +110,7 @@ struct OpenVerifyLocation {
 
     Status status{Status::Unknown};
     Via via{Via::Broadcast};
-    std::string rse;
-    std::string pfn;
-    std::string host;
-    int port{-1};
+    std::vector<OpenVerifyCopy> others;  // at sites that answered soon after the first
     bool redirector{false};              // found behind a redirector, so the site is not known
     std::vector<std::string> undecided;  // if not found: sites that did not say no. Not cached
     size_t stats{0};
@@ -182,7 +188,7 @@ class OpenVerifyLocator {
                const std::function<bool(const OpenVerifySite&)>& wanted);
     // The caller holds m_mutex.
     std::optional<OpenVerifyLocation> CachedLocked(const OpenVerifyLocateRequest& request, Clock::time_point now);
-    void Remember(const OpenVerifyLocateRequest& request, const OpenVerifyLocation& result, const OpenVerifySite* site);
+    void Remember(const OpenVerifyLocateRequest& request, const OpenVerifyLocation& result);
     OpenVerifyLocation Search(const OpenVerifyLocateRequest& request);
 
     OpenVerifyStatProber& m_prober;
