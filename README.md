@@ -26,6 +26,13 @@ Add `-k http` to run only the tests with `http` in the name. If a test fails, it
 GitHub runs both on EL9 and EL10 with the latest XRootD, for every pull request and every push to `master`. A
 release is only published if the integration tests pass with its RPMs.
 
+`python3 tests/integration/benchmark.py build/libXrdOfsOpenVerify.so` measures on the same servers how long opens take.
+
+## Website
+
+The website is in `site/`, without a build step. A push to `master` that changes it publishes it on GitHub Pages.
+Its `reference.html` lists all settings, so update it with the table below.
+
 ## Installation
 
 ```bash

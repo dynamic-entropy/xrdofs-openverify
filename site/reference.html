@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configuration reference - OpenVerify</title>
+<meta name="description" content="Every setting of the OpenVerify plugin for XRootD, with its default.">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script defer src="code.js"></script>
+<script defer src="filter.js"></script>
+</head>
+<body>
+<header>
+  <nav aria-label="Main">
+    <a class="brand" href="./"><svg viewBox="0 0 46 28" aria-hidden="true"><path d="M4 24Q23-16 42 24" fill="none" stroke="#111" stroke-width="4"/><path d="M16 18l6 6 9-11" fill="none" stroke="#111" stroke-width="4"/><circle cx="4" cy="24" r="4"/><circle cx="42" cy="24" r="4"/></svg>OpenVerify</a>
+    <a href="./#lifecycle">How it works</a>
+    <a href="./#performance">Performance</a>
+    <a href="./#install">Install</a>
+    <a href="reference.html">Configuration</a>
+    <a href="https://github.com/dynamic-entropy/xrdofs-openverify">GitHub</a>
+  </nav>
+</header>
+<main><section>
+<h2>Configuration reference</h2>
+<p>One line in the XRootD configuration loads the plugin. All settings are environment variables of the <code>xrootd</code> service, read when it starts.</p>
+<pre><code>xrootd.fslib ++ libXrdOfsOpenVerify.so</code></pre>
+<label for="filter" class="note" style="display:block">Find a setting</label>
+<input id="filter" type="search" placeholder="For example: timeout" style="margin-top:6px">
+<p id="none" class="note" role="status"></p>
+<div class="group"><h3>Mode</h3>
+<table class="settings stack"><thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>OBSERVE</code></th><td data-label="Default">off</td><td data-label="Meaning"><code>1</code> checks redirects and writes metrics, but changes nothing for clients. Rucio is not used, even if it is on.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>DIRECT_<wbr>SERVER</code></th><td data-label="Default">off</td><td data-label="Meaning"><code>1</code> sends the client to the data server that the check reached, instead of the host that cmsd named. Only for cmsd redirects. Not safe if that server is an EOS FST.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>SKIP_<wbr>PREFIX</code></th><td data-label="Default">none</td><td data-label="Meaning">Paths, separated by commas, that skip both Rucio and the check. The client gets the redirect of cmsd. CMS redirectors need <code>/store/test/xrootd</code> here, for the <a href="https://github.com/dynamic-entropy/xrdofs-openverify#sam-aaa-storetestxrootd">SAM tests</a>.</td></tr>
+</tbody></table></div>
+<div class="group"><h3>Checks</h3>
+<table class="settings stack"><thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>VERIFY_<wbr>TIMEOUT</code></th><td data-label="Default">15</td><td data-label="Meaning">Seconds for each step of a check: open, stat, read and close.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>CACHE_<wbr>MAX</code></th><td data-label="Default">65536</td><td data-label="Meaning">Most check results to remember. <code>0</code> removes the limit.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>CERT</code></th><td data-label="Default">none</td><td data-label="Meaning">Certificate for checks without a client token. Needs <code>XRD_OPENVERIFY_KEY</code> too.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>KEY</code></th><td data-label="Default">none</td><td data-label="Meaning">Key of that certificate.</td></tr>
+<tr><th><code>X509_<wbr>USER_<wbr>PROXY</code></th><td data-label="Default">none</td><td data-label="Meaning">Proxy for the login at Rucio, and for checks if no certificate is set.</td></tr>
+<tr><th><code>X509_<wbr>CERT_<wbr>DIR</code></th><td data-label="Default">none</td><td data-label="Meaning">Directory with the grid CAs, normally <code>/etc/grid-security/certificates</code>. Without it, checks over HTTPS fail at many sites.</td></tr>
+</tbody></table></div>
+<div class="group"><h3>Concurrency</h3>
+<table class="settings stack"><thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>MAX_<wbr>INFLIGHT</code></th><td data-label="Default">32</td><td data-label="Meaning">Checks at once.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>MAX_<wbr>INFLIGHT_<wbr>PER_<wbr>HOST</code></th><td data-label="Default">half of <code>MAX_INFLIGHT</code></td><td data-label="Meaning">Checks at once for one site.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>MAX_<wbr>INFLIGHT_<wbr>CMSD</code></th><td data-label="Default">half of <code>MAX_INFLIGHT</code></td><td data-label="Meaning">Checks of cmsd redirects that wait or run. More are sent to the client unchecked.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>MAX_<wbr>WAITERS</code></th><td data-label="Default">128</td><td data-label="Meaning">Checks that may wait for a slot.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>QUEUE_<wbr>TIMEOUT_<wbr>MS</code></th><td data-label="Default">twice <code>VERIFY_TIMEOUT</code></td><td data-label="Meaning">Longest wait for a slot, in milliseconds.</td></tr>
+</tbody></table></div>
+<div class="group"><h3>Quarantine</h3>
+<table class="settings stack"><thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>EWMA_<wbr>ALPHA_<wbr>FAIL</code></th><td data-label="Default">0.05</td><td data-label="Meaning">Weight of a failed check. Smaller is slower to quarantine.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>EWMA_<wbr>ALPHA_<wbr>SUCCESS</code></th><td data-label="Default">0.10</td><td data-label="Meaning">Weight of a good check. Larger is faster to recover.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>MIN_<wbr>ATTEMPTS</code></th><td data-label="Default">20</td><td data-label="Meaning">Checks of a site before it can enter or leave quarantine.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>QUARANTINE_<wbr>THRESHOLD</code></th><td data-label="Default">0.6</td><td data-label="Meaning">A site enters quarantine at this score or above.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RECOVER_<wbr>THRESHOLD</code></th><td data-label="Default">0.4</td><td data-label="Meaning">A site leaves quarantine at this score or below.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>PROBE_<wbr>COOLDOWN</code></th><td data-label="Default">60</td><td data-label="Meaning">Seconds between checks of a site in quarantine, give or take 20%.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>FAILSAFE_<wbr>MAX_<wbr>SITES</code></th><td data-label="Default">8</td><td data-label="Meaning">If this many sites enter quarantine within the window, no site is skipped for one window. <code>0</code> turns this off.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>FAILSAFE_<wbr>WINDOW</code></th><td data-label="Default">300</td><td data-label="Meaning">Length of that window in seconds.</td></tr>
+<tr><th><code>XRD_<wbr>STREAMERRORWINDOW</code></th><td data-label="Default">half of <code>PROBE_COOLDOWN</code></td><td data-label="Meaning">A setting of XRootD: seconds without a new connection after an error. If it is longer than the cooldown, sites that are back are noticed late.</td></tr>
+</tbody></table></div>
+<div class="group"><h3>Rucio</h3>
+<table class="settings stack"><thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO</code></th><td data-label="Default">off</td><td data-label="Meaning"><code>1</code> asks Rucio for copies before cmsd.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>ACCOUNT</code></th><td data-label="Default">none</td><td data-label="Meaning">Rucio account. Required if Rucio is on.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>URL</code></th><td data-label="Default"><code>https://cms-rucio.cern.ch</code></td><td data-label="Meaning">Address of the Rucio server.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>AUTH_<wbr>URL</code></th><td data-label="Default"><code>https://cms-rucio-auth.cern.ch</code></td><td data-label="Meaning">Address of the Rucio login server.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>TIMEOUT</code></th><td data-label="Default">10</td><td data-label="Meaning">Seconds for a request to Rucio.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>SELECT</code></th><td data-label="Default"><code>rucio</code></td><td data-label="Meaning">Order in which copies are tried. <code>rucio</code>: as returned. <code>random</code>. <code>priority</code>: by Rucio priority. <code>geoip</code>: the client's country first, then its continent, then the rest.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>GEOIP_<wbr>DB</code></th><td data-label="Default"><code>/usr/share/GeoIP/GeoLite2-Country.mmdb</code></td><td data-label="Meaning">MaxMind database for <code>geoip</code>. The RPM does not include one. Without it, the order is random.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>IGNORE_<wbr>PREFIX</code></th><td data-label="Default">none</td><td data-label="Meaning">Paths, separated by commas, that are not looked up in Rucio. Their redirects are still checked. Example: <code>/store/user</code>.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>CACHE_<wbr>TTL</code></th><td data-label="Default">60</td><td data-label="Meaning">Seconds to remember a list of copies. <code>0</code> turns the cache off.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>CACHE_<wbr>SIZE</code></th><td data-label="Default">8192</td><td data-label="Meaning">Most lists to remember. <code>0</code> turns the cache off.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>POOL_<wbr>MIN</code></th><td data-label="Default">1</td><td data-label="Meaning">Connections to Rucio that are kept ready.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>POOL_<wbr>MAX</code></th><td data-label="Default">500</td><td data-label="Meaning">Most connections to Rucio.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>RUCIO_<wbr>POOL_<wbr>SIZE</code></th><td data-label="Default">none</td><td data-label="Meaning">Older name of <code>XRD_OPENVERIFY_RUCIO_POOL_MIN</code>.</td></tr>
+</tbody></table></div>
+<div class="group"><h3>Locator</h3><p>Finds files that are not in Rucio by asking the sites. Needs Rucio to be on.</p>
+<table class="settings stack"><thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>LOCATE</code></th><td data-label="Default">off</td><td data-label="Meaning"><code>shadow</code> only compares its results with cmsd. <code>live</code> answers clients, after Rucio and before cmsd.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>LOCATE_<wbr>PREFIX</code></th><td data-label="Default"><code>/store/user</code>, <code>/store/group</code>, <code>/store/unmerged</code>; <code>/store</code> if live</td><td data-label="Meaning">Paths to look for.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>LOCATE_<wbr>WORKERS</code></th><td data-label="Default">8; 64 if live</td><td data-label="Meaning">Searches at once.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>LOCATE_<wbr>TIMEOUT</code></th><td data-label="Default">5</td><td data-label="Meaning">Seconds to find a file.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>LOCATE_<wbr>REDIRECTORS</code></th><td data-label="Default"><code>xrootd-cms.infn.it</code></td><td data-label="Meaning">Endpoints in Rucio that are redirectors. They are asked last, and never if live.</td></tr>
+<tr><th><code>STATE_<wbr>DIRECTORY</code></th><td data-label="Default">set by systemd</td><td data-label="Meaning">Where the list of sites is saved, so that a restart works while Rucio is down.</td></tr>
+</tbody></table></div>
+<div class="group"><h3>Metrics and audit</h3>
+<table class="settings stack"><thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>METRICS_<wbr>PATH</code></th><td data-label="Default">none</td><td data-label="Meaning">File for Prometheus metrics, for the textfile collector of node_exporter.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>METRICS_<wbr>INSTANCE</code></th><td data-label="Default">none</td><td data-label="Meaning">Value of the label <code>xrootd_instance</code>, to tell daemons on one host apart.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>AUDIT</code></th><td data-label="Default">off</td><td data-label="Meaning"><code>1</code> writes one line for each file that Rucio could not deliver but cmsd could.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>AUDIT_<wbr>PATH</code></th><td data-label="Default"><code>/var/log/xrootd/openverify-audit.jsonl</code></td><td data-label="Meaning">File for the audit. It contains personal file names, so keep it private.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>AUDIT_<wbr>INCLUDE_<wbr>SKIPPED</code></th><td data-label="Default">off</td><td data-label="Meaning"><code>1</code> includes paths in <code>XRD_OPENVERIFY_RUCIO_IGNORE_PREFIX</code>.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>AUDIT_<wbr>TRACE_<wbr>PERCENT</code></th><td data-label="Default">0</td><td data-label="Meaning">Share of files whose routing decisions are all written to a second file. Needs the audit.</td></tr>
+<tr><th><code>XRD_<wbr>OPENVERIFY_<wbr>AUDIT_<wbr>TRACE_<wbr>EXHAUSTED</code></th><td data-label="Default">off</td><td data-label="Meaning"><code>1</code> also traces every file that cmsd saved after all Rucio copies failed. Needs the audit.</td></tr>
+</tbody></table></div>
+</section></main>
+<footer><p>OpenVerify is free software under the MIT license.</p><a href="reference.html">Configuration</a><a href="https://github.com/dynamic-entropy/xrdofs-openverify">Source</a><a href="https://github.com/dynamic-entropy/xrdofs-openverify/issues">Issues</a></footer>
+</body>
+</html>

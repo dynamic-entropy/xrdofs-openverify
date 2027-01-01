@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenVerify: checked redirects for XRootD federations</title>
+<meta name="description" content="OpenVerify is an XRootD plugin that reads from a copy of a file before it sends a client there. Architecture, measurements, installation and configuration.">
+<meta property="og:title" content="OpenVerify">
+<meta property="og:description" content="An XRootD plugin that checks a copy of a file before it sends a client there.">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script defer src="code.js"></script>
+<script defer src="lifecycle.js"></script>
+<script defer src="quarantine.js"></script>
+</head>
+<body>
+<header>
+  <nav aria-label="Main">
+    <a class="brand" href="./"><svg viewBox="0 0 46 28" aria-hidden="true"><path d="M4 24Q23-16 42 24" fill="none" stroke="#111" stroke-width="4"/><path d="M16 18l6 6 9-11" fill="none" stroke="#111" stroke-width="4"/><circle cx="4" cy="24" r="4"/><circle cx="42" cy="24" r="4"/></svg>OpenVerify</a>
+    <a href="#lifecycle">How it works</a>
+    <a href="#performance">Performance</a>
+    <a href="#install">Install</a>
+    <a href="reference.html">Configuration</a>
+    <a href="https://github.com/dynamic-entropy/xrdofs-openverify">GitHub</a>
+  </nav>
+</header>
+<main>
+<div class="hero" style="padding-inline:max(5vw,16px,calc((100vw - 1200px)/2))">
+  <h1>Read the file first. Then send the client.</h1>
+  <p>OpenVerify is a plugin for XRootD redirectors. Before it sends a client to a site, it opens the file there and reads from it. If that fails, it tries the next copy.</p>
+  <div class="actions"><a href="#install">Install the RPM</a><a href="#lifecycle">Follow a request</a></div>
+  <svg class="picture wide" viewBox="0 0 1200 360" role="img" aria-label="The redirector checks site A, which fails, and site B, which works. The client then goes directly to site B.">
+    <g fill="none" stroke="#111" stroke-width="4">
+      <path d="M110 262Q560-190 1124 236" stroke-width="7"/>
+      <g stroke-dasharray="11 9"><path d="M445 230Q600 110 764 262"/><path d="M445 230Q750 20 1062 238"/></g>
+      <path d="M754 256l24 24m0-24l-24 24" stroke="#c8201a" stroke-width="7"/>
+    </g>
+    <path d="M1108 232l24 14 2-28z"/>
+    <path d="M20 270h180v90H20zM330 230h230v130H330zM690 360v-58l34 8 22-16 30 20 26-18 28 14 40-12v62zM1000 250h180v110h-180z"/>
+    <g fill="#fff" font-size="24" font-weight="700" text-anchor="middle"><text x="110" y="324">Client</text><text x="445" y="304">Redirector</text><text x="780" y="347">Site A</text><text x="1090" y="314">Site B</text></g>
+    <g font-size="20" font-weight="600"><text x="594" y="216" text-anchor="middle">check fails</text><text x="790" y="166" text-anchor="middle">check passes</text><text x="250" y="86" text-anchor="middle">client goes to B</text></g>
+  </svg>
+  <svg class="picture small" viewBox="0 0 400 270" role="img" aria-label="The redirector checks site A, which fails, and site B, which works. The client then goes directly to site B.">
+    <g fill="none" stroke="#111" stroke-width="3">
+      <path d="M44 196Q190-120 366 176" stroke-width="5"/>
+      <g stroke-dasharray="7 6"><path d="M160 176Q214 116 262 194"/><path d="M160 176Q260 46 346 182"/></g>
+      <path d="M255 190l14 14m0-14l-14 14" stroke="#c8201a" stroke-width="5"/>
+    </g>
+    <path d="M354 174l18 11 1-22z"/>
+    <path d="M0 202h88v68H0zM102 180h116v90H102zM230 270v-52l14 5 10-9 14 11 12-9 12 7 14-6v53zM316 190h84v80h-84z"/>
+    <g fill="#fff" font-size="17" font-weight="700" text-anchor="middle"><text x="44" y="242">Client</text><text x="160" y="232">Redirector</text><text x="268" y="255">Site A</text><text x="358" y="236">Site B</text></g>
+  </svg>
+</div>
+
+<section id="problem">
+  <h2>A normal redirector does not know whether a copy can be read</h2>
+  <p>In a federation such as CMS AAA, a client asks one redirector for a file and is sent to a site that has it. The redirector finds that site through <code>cmsd</code>, which asks the servers below it who has the file. Having a file and being able to deliver it are different things.</p>
+  <div class="columns">
+    <div><h3>The copy is bad</h3><p>A file can exist and still be empty, or its disk server can be down. The name is found, so the client is sent there.</p></div>
+    <div><h3>The site is failing</h3><p>A site that refuses logins or never replies can still be listed. Each new client waits for the same timeout.</p></div>
+    <div><h3>The client has to recover</h3><p>It returns to the redirector with the failed host in <code>tried=</code>, if its software does that. The next client starts again from zero.</p></div>
+  </div>
+  <p class="note">OpenVerify makes the attempt on the redirector, once, and shares the result with everyone who asks for the same copy.</p>
+</section>
+
+<section id="lifecycle">
+  <h2>Follow one request</h2>
+  <p>Choose a situation and step through what happens between the client, the redirector and the sites. Dashed lines are checks and lookups. The thick solid line is the way the client goes.</p>
+  <div class="cases" id="cases" role="group" aria-label="Situation"></div>
+  <div class="lifecycle">
+    <svg id="diagram" role="img" aria-label="Diagram of the request. The list of steps describes it."></svg>
+    <div>
+      <ol id="steps"></ol>
+      <p class="outcome" id="outcome" aria-live="polite"></p>
+      <div class="controls"><button id="back">Back</button><button id="next">Next</button><button id="play">Play</button></div>
+    </div>
+  </div>
+  <noscript><p class="note">The diagram needs JavaScript. In short: list the copies in Rucio, look in the cache, skip sites in quarantine, read two bytes from the first copy, and redirect the client if that worked. Otherwise try the next copy, and ask cmsd last.</p></noscript>
+
+  <div class="columns">
+    <div><h3>What a check does</h3><p>It opens the file at the site, asks for its size, and reads the first and the last byte. An empty file fails. Each of these steps has a limit of 15 seconds.</p></div>
+    <div><h3>What it does not prove</h3><p>The bytes in between are not read, and no checksum is compared. A file can also break after the check.</p></div>
+    <div><h3>Whose login it uses</h3><p>The client's bearer token if there is one, but never over unencrypted HTTP. Otherwise it uses the redirector's own certificate or proxy.</p></div>
+  </div>
+</section>
+
+<section id="resolution">
+  <h2>Ask the catalogue first, the network second</h2>
+  <p>CMS records its managed files in Rucio. With <code>XRD_OPENVERIFY_RUCIO=1</code>, OpenVerify asks Rucio for the copies and only uses cmsd for root clients when Rucio has no usable answer.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th></th><th>Rucio first</th><th>cmsd</th></tr></thead>
+    <tbody>
+      <tr><th>Source of the answer</th><td data-label="Rucio first">The experiment's catalogue</td><td data-label="cmsd">The servers that are subscribed right now</td></tr>
+      <tr><th>What comes back</th><td data-label="Rucio first">All copies at once, with the full path at each site</td><td data-label="cmsd">One next host, often a regional redirector</td></tr>
+      <tr><th>Order</th><td data-label="Rucio first">Rucio's order, priority, random, or the client's country first</td><td data-label="cmsd">Chosen by cmsd</td></tr>
+      <tr><th>Copies tried</th><td data-label="Rucio first">All of them, without tape</td><td data-label="cmsd">Up to three</td></tr>
+      <tr><th>If all checks fail</th><td data-label="Rucio first">Continue with the locator if it is on, then cmsd</td><td data-label="cmsd">The client gets the last redirect, unchecked</td></tr>
+      <tr><th>Files outside Rucio</th><td data-label="Rucio first">Not found, such as most of <code>/store/user</code></td><td data-label="cmsd">Found if a server has them</td></tr>
+      <tr><th>HTTP clients</th><td data-label="Rucio first">Supported</td><td data-label="cmsd">Not used. They get an HTTP error instead</td></tr>
+    </tbody>
+  </table></div>
+  <div class="columns">
+    <div><h3>The locator: finding files without cmsd</h3><p>An optional third source. It builds the path for each site from Rucio's site list and asks the sites directly. It remembers where a directory lives, so the next file there usually needs one question. It is off by default.</p></div>
+    <div><h3>Writes are left alone</h3><p>Root clients that write or create files go through XRootD as before. Over HTTP the redirector is read-only when Rucio is on.</p></div>
+  </div>
+</section>
+
+<section id="caching">
+  <h2>Good news lasts longer than bad news</h2>
+  <p>Each result is kept for one exact copy: the host, the port and the path. Root and HTTPS results are kept apart, since one can work while the other does not.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Remembered</th><th class="number">For how long</th><th>Effect</th></tr></thead>
+    <tbody>
+      <tr><th>The copy could be read</th><td class="number" data-label="For how long">120 s</td><td data-label="Effect">Clients are redirected without a new check</td></tr>
+      <tr><th>The copy failed</th><td class="number" data-label="For how long">12 to 18 s</td><td data-label="Effect">The copy is skipped. The time is random, so that retries do not arrive together. With the live locator it is 30 s</td></tr>
+      <tr><th>The list of copies from Rucio</th><td class="number" data-label="For how long">60 s</td><td data-label="Effect">Retries do not ask Rucio again. Empty lists are kept too, errors are not</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">The result cache holds 65,536 entries and the Rucio cache 8,192. When one is full, the oldest entries go first. A full queue or a busy site says nothing about a copy, so it is never stored as a failure.</p>
+</section>
+
+<section id="quarantine">
+  <h2>Sites that keep failing are left out until they recover</h2>
+  <p>Every check moves the score of its site between 0, good, and 1, bad. The score is an exponentially weighted moving average (EWMA), so recent checks count most. Change the weights to see what they do to a site that goes down and comes back.</p>
+  <div class="ewma">
+    <div>
+      <label for="fail">Weight of a failure <output id="fail-value">0.05</output><input id="fail" type="range" min="0.02" max="0.3" step="0.01" value="0.05"></label>
+      <label for="success">Weight of a success <output id="success-value">0.10</output><input id="success" type="range" min="0.02" max="0.3" step="0.01" value="0.10"></label>
+      <p id="verdict" aria-live="polite"></p>
+    </div>
+    <svg id="score" role="img" aria-label="Score of a site during an outage and the recovery after it"></svg>
+  </div>
+  <div class="columns">
+    <div><h3>In at 0.6, out at 0.4</h3><p>The gap stops a site from switching back and forth. A site needs at least 20 checks before it can be left out.</p></div>
+    <div><h3>One check a minute</h3><p>A site in quarantine still gets one real check about every 60 seconds. Successful checks lower its score until it is back.</p></div>
+    <div><h3>A fuse for bad days</h3><p>If 8 sites enter quarantine within 5 minutes, the fault is probably not theirs. OpenVerify then stops skipping sites for 5 minutes.</p></div>
+  </div>
+  <p class="note">An empty file counts against the copy, but not against the site.</p>
+</section>
+
+<section id="concurrency">
+  <h2>Many clients, one check</h2>
+  <p>When clients ask for the same copy at the same moment, the first one starts the check and the others wait for its result. Different copies are checked in parallel, up to 32 at once.</p>
+  <div class="slots" role="img" aria-label="32 slots for checks. At most 16 may be used by one site, and at most 16 by redirects from cmsd."><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="halves"><span>The most that one site, or cmsd, may take: 16</span><span>Always left for others: 16</span></div>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Limit</th><th class="number">Default</th><th>Beyond it</th></tr></thead>
+    <tbody>
+      <tr><th>Checks at once</th><td class="number" data-label="Default">32</td><td data-label="Beyond it">New checks wait in order of arrival</td></tr>
+      <tr><th>Checks at once for one site</th><td class="number" data-label="Default">16</td><td data-label="Beyond it">The next copy is tried</td></tr>
+      <tr><th>Checks for cmsd redirects, with waiting ones</th><td class="number" data-label="Default">16</td><td data-label="Beyond it">The client is redirected without a check</td></tr>
+      <tr><th>Checks waiting</th><td class="number" data-label="Default">128</td><td data-label="Beyond it">The client is redirected without a check</td></tr>
+      <tr><th>Time in the queue</th><td class="number" data-label="Default">30 s</td><td data-label="Beyond it">The client is redirected without a check</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">An overloaded redirector therefore behaves like a normal one. It does not turn clients away. Metrics count unchecked redirects separately.</p>
+</section>
+
+<section id="performance">
+  <h2>A cached answer takes 0.05 milliseconds</h2>
+  <p>Measured from the request to the redirect over the root protocol, with all servers on one machine. This is the cost of the software alone.</p>
+  <div class="bars">
+    <span>cmsd without OpenVerify, location known</span><i style="width:20.3%"></i><b>0.13 ms</b>
+    <span>OpenVerify, first open</span><i style="width:80.6%"></i><b>0.50 ms</b>
+    <span>OpenVerify, first open, first copy missing</span><i style="width:100%"></i><b>0.63 ms</b>
+    <span>OpenVerify, repeated open</span><i class="cached" style="width:7.5%"></i><b>0.05 ms</b>
+  </div>
+  <div class="figures">
+    <div><strong>1</strong>check for 200 clients that opened the same new file at once</div>
+    <div><strong>44,000</strong>cached opens per second from 16 connections</div>
+    <div><strong>20</strong>checks of a broken site in 500 opens. Quarantine skipped the other 480</div>
+  </div>
+  <p class="note">The bars show the median of 500 opens, and the middle of three runs. Apple silicon, 4 virtual cores, Linux, a development build of XRootD 6.1, and a stand-in for Rucio. On a real network, a first open also waits for Rucio and for several round trips to the site, which normally take far longer than the times above. No production measurements are published yet.</p>
+  <p class="note">Repeat them with <a href="https://github.com/dynamic-entropy/xrdofs-openverify/blob/master/tests/integration/benchmark.py">tests/integration/benchmark.py</a>. For your own redirector, use the <a href="https://github.com/dynamic-entropy/xrdofs-openverify/blob/master/docs/prometheus.md">Prometheus metrics</a> and the four <a href="https://github.com/dynamic-entropy/xrdofs-openverify/tree/master/docs/grafana">Grafana dashboards</a>.</p>
+</section>
+
+<section id="install">
+  <h2>Install it on a redirector</h2>
+  <p>RPMs are built for EL9 and EL10 on x86_64. The package is called <code>xrdofs-openverify</code>.</p>
+  <div class="steps">
+    <div><h3>Add the repository and install</h3><p>XRootD itself comes from your usual repository. The RPMs are not signed.</p>
+<pre><code>sudo tee /etc/yum.repos.d/openverify.repo &lt;&lt;EOF
+[openverify]
+name=OpenVerify
+baseurl=https://dynamic-entropy.github.io/yum/el$(rpm -E %rhel)/x86_64
+enabled=1
+gpgcheck=0
+EOF
+sudo dnf install xrdofs-openverify</code></pre></div>
+    <div><h3>Load the plugin</h3><p>Add this line to the configuration of the redirector, such as <code>/etc/xrootd/xrootd-clustered.cfg</code>.</p>
+<pre><code>xrootd.fslib ++ libXrdOfsOpenVerify.so</code></pre></div>
+    <div><h3>Watch before you enforce</h3><p>Observe mode checks the redirects of cmsd and writes metrics, but changes nothing for clients. Settings are environment variables of the service. The <code>xrootd</code> user must be able to write to the metrics directory. Open the override file with <code>sudo systemctl edit xrootd@clustered</code>.</p>
+<pre><code>[Service]
+Environment=XRD_OPENVERIFY_OBSERVE=1
+Environment=XRD_OPENVERIFY_METRICS_PATH=/var/lib/node_exporter/textfile/openverify.prom</code></pre></div>
+    <div><h3>Switch it on</h3><p>Replace the observe setting, then restart the service. The proxy is used for Rucio and for checks without a client token.</p>
+<pre><code>Environment=XRD_OPENVERIFY_RUCIO=1
+Environment=XRD_OPENVERIFY_RUCIO_ACCOUNT=your_account
+Environment=X509_USER_PROXY=/path/to/proxy
+Environment=X509_CERT_DIR=/etc/grid-security/certificates</code></pre>
+<pre><code>sudo systemctl restart xrootd@clustered</code></pre></div>
+  </div>
+  <div class="columns">
+    <div><h3>Releases</h3><p>A release is published only if the integration tests pass with its RPMs on the latest XRootD. The RPMs are built against the minor version before that. Download them from <a href="https://github.com/dynamic-entropy/xrdofs-openverify/releases">GitHub releases</a>.</p></div>
+    <div><h3>Upgrades</h3><p>An upgrade restarts the XRootD instances that load the plugin, and no others. HTTP redirects need XRootD 6.2 or later.</p></div>
+    <div><h3>Configuration</h3><p>Everything has a default except the Rucio account. The <a href="reference.html">configuration reference</a> lists every setting.</p></div>
+  </div>
+</section>
+</main>
+<footer><p>OpenVerify is free software under the MIT license.</p><a href="reference.html">Configuration</a><a href="https://github.com/dynamic-entropy/xrdofs-openverify">Source</a><a href="https://github.com/dynamic-entropy/xrdofs-openverify/issues">Issues</a></footer>
+</body>
+</html>
