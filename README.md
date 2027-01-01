@@ -11,6 +11,20 @@ cmake ..
 make
 ```
 
+## Tests
+
+```bash
+ctest --test-dir build --output-on-failure
+python3 tests/integration/run.py build/libXrdOfsOpenVerify.so
+```
+
+The first command runs the unit tests. The second starts a real redirector with the plugin, cmsd, data servers and
+a fake Rucio on loopback addresses, in both locator modes, and reads files with `xrdcp` and HTTP. It needs the
+XRootD server and client packages, `openssl` and a user other than root, and takes less than a minute. Add
+`-k http` to run only the tests with `http` in the name. If a test fails, it keeps the logs of the servers.
+
+GitHub runs both on EL9 and EL10 for every pull request and every push to `master`.
+
 ## Installation
 
 ```bash

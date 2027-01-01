@@ -1,0 +1,85 @@
+# Build the plugin and run the unit and integration tests, for the latest xrootd
+# and for the last release of the minor version before it, like publish-rpm.yml.
+
+name: Tests
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: el${{ matrix.el }}, ${{ matrix.xrootd }} xrootd
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: almalinux:${{ matrix.el }}
+    strategy:
+      fail-fast: false
+      matrix:
+        el: ["9", "10"]
+        xrootd: [latest, previous]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install xrootd and build requirements
+        env:
+          EL: ${{ matrix.el }}
+          XROOTD: ${{ matrix.xrootd }}
+        run: |
+          # The priority hides the xrootd packages of EPEL.
+          cat > /etc/yum.repos.d/xrootd-stable.repo <<EOF
+          [xrootd-stable]
+          name=XRootD stable
+          baseurl=https://xrootd.web.cern.ch/repo/stable/el${EL}/\$basearch
+          gpgcheck=1
+          gpgkey=https://xrootd.web.cern.ch/repo/RPM-GPG-KEY.txt
+          priority=10
+          EOF
+          dnf install -y epel-release dnf-plugins-core
+          dnf config-manager --set-enabled crb
+          latest=$(dnf repoquery -q --repo xrootd-stable --latest-limit 1 --qf '%{version}\n' xrootd-server-devel)
+          IFS=. read -r major minor _ <<< "${latest}"
+          if [[ "${XROOTD}" == previous ]]; then minor=$((minor - 1)); fi
+          dnf install -y cmake gcc-c++ make libcurl-devel nlohmann-json-devel libmaxminddb-devel geolite2-country \
+            openssl python3 util-linux xrootd-{server,client,server-devel}-"${major}.${minor}.*"
+          rpm -q xrootd-server
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build --parallel "$(nproc)"
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      # XRootD does not run as root.
+      - name: Integration tests
+        run: |
+          useradd tester
+          runuser -u tester -- python3 tests/integration/run.py build/libXrdOfsOpenVerify.so
+
+      - name: Keep the logs of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-el${{ matrix.el }}-${{ matrix.xrootd }}
+          path: |
+            /tmp/openverify-*/*.cfg
+            /tmp/openverify-*/*.log
+            /tmp/openverify-*/*.prom
+          if-no-files-found: ignore
