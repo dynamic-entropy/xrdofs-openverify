@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.6.3
+Version:        0.6.4
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,9 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Sat Jan 02 2027 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.4-1
+- Locator: find all sites that have a file, and sort them for each client like copies in Rucio.
+
 * Fri Jan 01 2027 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.3-1
 - Use a site again soon after it is back. Before, XrdCl did not reconnect for 30 minutes after an error.
 - Locator: avoid sites that refuse the login. XRootD leaks memory in each GSI login, most of all in refused ones.
