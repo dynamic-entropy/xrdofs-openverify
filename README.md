@@ -78,7 +78,7 @@ Optional environment variables (see `include/OpenVerifyMetrics.hh` for the full 
 | `XRD_OPENVERIFY_MIN_ATTEMPTS` | Verify samples before a site can enter or leave quarantine (default `20`) |
 | `XRD_OPENVERIFY_QUARANTINE_THRESHOLD` | Enter quarantine when EWMA is at/above this (default `0.6`) |
 | `XRD_OPENVERIFY_RECOVER_THRESHOLD` | Leave quarantine when EWMA is at/below this (default `0.4`; clamped to quarantine) |
-| `XRD_OPENVERIFY_PROBE_COOLDOWN` | Seconds between probes of a quarantined site (default `60`) |
+| `XRD_OPENVERIFY_PROBE_COOLDOWN` | Seconds between probes of a quarantined site (default `60`). Sets the time in which XrdCl does not reconnect after an error to half of it, unless `XRD_STREAMERRORWINDOW` is set |
 | `XRD_OPENVERIFY_FAILSAFE_MAX_SITES` | Unique sites entering quarantine in the fail-safe window that trip the circuit breaker (default `8`; `0` disables). While tripped, OpenVerify stops skipping sites for one window |
 | `XRD_OPENVERIFY_FAILSAFE_WINDOW` | Fail-safe detection window and hold time in seconds (default `300`) |
 | `X509_USER_PROXY` | X.509 proxy used for Rucio `x509_proxy` auth (same default credentials path as verify) |
@@ -318,7 +318,7 @@ How it works:
   "absent" if at least half of all sites said no, else "unknown". A redirector never counts as a site that says no.
 - Sites that often do not reply are avoided (0.6.1+). The locator scores them like the read checks do, with the same
   `XRD_OPENVERIFY_EWMA_*`, `MIN_ATTEMPTS`, `*_THRESHOLD` and `PROBE_COOLDOWN` settings, but separately: a missing
-  reply is a failure, any reply is a success. An avoided site is asked once per cooldown. These scores have no effect
+  reply or a failed login is a failure, any reply is a success. An avoided site is asked once per cooldown. These scores have no effect
   on copies from Rucio and cmsd, and failed read checks have no effect on the locator.
 
 In live mode:

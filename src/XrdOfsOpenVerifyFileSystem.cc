@@ -110,6 +110,11 @@ OpenVerifyFileSystem::OpenVerifyFileSystem(XrdSfsFileSystem* nativeFS, XrdSysLog
     m_rucio.SetMetrics(&m_metrics);
     const std::string health_cfg = m_host_reliability.ConfigSummary();
     m_log.Emsg(" INFO", health_cfg.c_str());
+    // After a failed connection, XrdCl returns the same error for 30 minutes without a new attempt. Make that
+    // shorter than the time between two probes of a quarantined site, so that a site that is back is noticed.
+    // XRD_STREAMERRORWINDOW has priority.
+    XrdCl::DefaultEnv::GetEnv()->PutInt("StreamErrorWindow",
+                                        static_cast<int>(m_host_reliability.GetConfig().probe_cooldown.count() / 2));
     m_host_reliability.SetEventLog([this](const char* msg) { m_log.Emsg(" WARN", msg); });
     Configure();
     m_metrics.SetSiteSource(&m_host_reliability);

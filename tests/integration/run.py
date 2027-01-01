@@ -211,6 +211,15 @@ http.cadir {folder}/ca
 """)
             if host != LATE_SITE:
                 self.start("xrootd", name)
+        (folder / "gridmap").touch()
+        self.configure("closed_site", SITE_A, f"""
+oss.localroot {self.root(SITE_A)}
+xrootd.seclib libXrdSec.so
+sec.protparm gsi -certdir:{folder}/ca -cert:{folder}/host.pem -key:{folder}/host.key
+sec.protparm gsi -crl:0 -gmapopt:2 -gridmap:{folder}/gridmap
+sec.protocol gsi
+sec.protbind * only gsi
+""")
         self.put(CMSD_SERVER, "/store/ready")
         self.start("cmsd", "redirector")
         self.start("cmsd", "server")
@@ -683,10 +692,11 @@ class ObserveTest(PluginTest):
         self.wait_for_metric("verify_failures_total", reason="openverify_empty_file")
 
 
-class QuarantineTest(PluginTest):
+class RecoveryTest(PluginTest):
+    """Sites that were down are used again."""
+
     settings = {
-        # By default the client library returns the same connection error for 30 minutes without a new attempt.
-        "XRD_STREAMERRORWINDOW": "1",
+        "XRD_OPENVERIFY_LOCATE": "live",
         "XRD_OPENVERIFY_EWMA_ALPHA_FAIL": "0.9",
         "XRD_OPENVERIFY_EWMA_ALPHA_SUCCESS": "0.9",
         "XRD_OPENVERIFY_MIN_ATTEMPTS": "2",
@@ -709,6 +719,34 @@ class QuarantineTest(PluginTest):
         cluster.start("xrootd", "late_site")
         self.addCleanup(cluster.stop, "xrootd", "late_site")
         wait_for("recovery of the site", lambda: self.read_next() == LATE_SITE)
+
+    def read_from_site_a(self):
+        """A new directory each time, so that the locator asks all sites."""
+        self.count = getattr(self, "count", 0) + 1
+        lfn = f"{self.folder}/{self.count}/1.root"
+        cluster.put(SITE_A, lfn)
+        return cluster.read(lfn)
+
+    def check_locator(self, instead=None):
+        """Site A is avoided while it is down, or replaced by another server, and used again after that."""
+        cluster.stop("xrootd", "site_a")
+        if instead:
+            cluster.start("xrootd", instead)
+        try:
+            for _ in range(3):
+                self.assertIsNone(self.read_from_site_a())
+            self.wait_for_metric("locator_site_avoided", protocol="root", rse="T2_A")
+        finally:
+            if instead:
+                cluster.stop("xrootd", instead)
+            cluster.start("xrootd", "site_a")
+        wait_for("recovery of the site", lambda: self.read_from_site_a() == SITE_A)
+
+    def test_locator_site_that_is_down(self):
+        self.check_locator()
+
+    def test_locator_site_that_refuses_the_login(self):
+        self.check_locator(instead="closed_site")
 
 
 class LoadTest(PluginTest):

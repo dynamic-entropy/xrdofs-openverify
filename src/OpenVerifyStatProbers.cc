@@ -70,12 +70,11 @@ class RootProber {
                 return status.errNo == kXR_NotFound        ? Answer::Absent
                        : status.errNo == kXR_NotAuthorized ? Answer::Refused
                                                            : Answer::Error;
-            case XrdCl::errAuthFailed:
-            case XrdCl::errLoginFailed:
             case XrdCl::errInvalidResponse:
             case XrdCl::errInvalidRedirectURL:
             case XrdCl::errRedirectLimit:
                 return Answer::Error;
+            // Also a failed login: the site cannot answer, and a new login for every file is expensive.
             default:
                 return Answer::NoReply;
         }

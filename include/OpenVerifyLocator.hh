@@ -17,7 +17,7 @@
 #include "OpenVerifyHostReliability.hh"
 #include "OpenVerifySiteMap.hh"
 
-// Only the first three say something about the path. NoReply: a timeout, or no connection.
+// Only the first three say something about the path. NoReply: a timeout, no connection, or a failed login.
 enum class OpenVerifyStatAnswer { Found, Directory, Absent, Refused, Error, NoReply };
 
 // Sends one stat without waiting. `done` runs once, on any thread, also when the prober is destroyed.
