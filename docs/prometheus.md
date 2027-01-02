@@ -25,7 +25,10 @@ bypassed paths and audit files cover all protocols. CMSD dependency is the share
 of redirects after a Rucio lookup that came from cmsd, whether they were checked
 or not. It needs `unverified_total` (0.5.20+). Ranges that start before 0.5.20
 was installed show a share that is too low, because older versions did not
-export the unchecked redirects. Look at ignored paths, SAM bypasses and other
+export the unchecked redirects. The dependency also counts files for which
+cmsd only named another server of a site that Rucio had listed. **Only CMSD
+knew the site** leaves these out, and **Found by CMSD** shows how many of its
+answers were a readable file. Look at ignored paths, SAM bypasses and other
 requests separately before retiring CMSD. Use the private audit for individual
 LFNs and distinct file counts.
 

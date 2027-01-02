@@ -757,6 +757,342 @@
       "panels": []
     },
     {
+      "type": "stat",
+      "title": "Found by CMSD",
+      "id": 70,
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 29
+      },
+      "description": "Of the opens that CMSD had to answer after a Rucio lookup: the share for which it named a server with a readable file. The rest are files that no site has, or whose servers all failed the check, so they do not need CMSD. Without stalls, unchecked redirects and paths in RUCIO_IGNORE_PREFIX. A missing file is counted once, when the client is sent to transit, and not again when it comes back. All protocols.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "100 * sum(increase(xrootd_openverify_cmsd_fallback_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"cmsd_verified|cmsd_cache\",reason!=\"skipped\"}[$__range])) / (sum(increase(xrootd_openverify_cmsd_fallback_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"cmsd_verified|cmsd_cache|retry_exhausted|transit\",reason!=\"skipped\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          },
+          "max": 100,
+          "decimals": 2
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Only CMSD knew the site",
+      "id": 71,
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 29
+      },
+      "description": "Share of all opens, without stalls, for which CMSD found a readable file at a site that Rucio did not list, or for a file without a usable copy in Rucio. This must reach zero before CMSD can go. Sites are compared by domain. Without paths in RUCIO_IGNORE_PREFIX. All protocols.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "100 * (sum(increase(xrootd_openverify_rucio_cmsd_compare_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result=~\"catalog_disagree|unknown\"}[$__range])) + sum(increase(xrootd_openverify_cmsd_fallback_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"cmsd_verified|cmsd_cache\",reason!~\"exhausted|skipped\"}[$__range]))) / (sum(increase(xrootd_openverify_open_outcome_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome!~\"stall|locator_wait\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          },
+          "max": 100,
+          "decimals": 2
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Another server of a listed site",
+      "id": 72,
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 29
+      },
+      "description": "Of the files that CMSD found after a Rucio lookup: the share on a server of a site that Rucio had listed too. Here CMSD did not know a new site, only another way into the same one. The check does not pass on the tried list of the client, so the server can be one that the client has already tried. Sites are compared by domain. All protocols.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "100 * sum(increase(xrootd_openverify_rucio_cmsd_compare_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result=~\"overlap|same_domain\"}[$__range])) / (sum(increase(xrootd_openverify_cmsd_fallback_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"cmsd_verified|cmsd_cache\",reason!=\"skipped\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          },
+          "max": 100,
+          "decimals": 2
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Found by CMSD, by reason",
+      "id": 73,
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 33
+      },
+      "description": "Share of the opens that CMSD had to answer for which it named a server with a readable file, by the reason why it was asked. Counted like the figure above. skipped = RUCIO_IGNORE_PREFIX. All protocols.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "100 * sum by (reason)(rate(xrootd_openverify_cmsd_fallback_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"cmsd_verified|cmsd_cache\"}[$__rate_interval])) / (sum by (reason)(rate(xrootd_openverify_cmsd_fallback_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"cmsd_verified|cmsd_cache|retry_exhausted|transit\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{reason}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "sortBy": "Mean",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "max": 100,
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "What CMSD contributed",
+      "id": 74,
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 33
+      },
+      "description": "Opens that CMSD had to answer, by what came of it. Only 'site not in Rucio' and 'ignored path' show files that need CMSD or another way to find them. 'not found' includes files whose servers all failed the check. All protocols.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum(rate(xrootd_openverify_rucio_cmsd_compare_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result=~\"overlap|same_domain\"}[$__rate_interval]))",
+          "legendFormat": "other server of a listed site",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B",
+          "expr": "sum(rate(xrootd_openverify_rucio_cmsd_compare_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",result=~\"catalog_disagree|unknown\"}[$__rate_interval])) + sum(rate(xrootd_openverify_cmsd_fallback_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"cmsd_verified|cmsd_cache\",reason!~\"exhausted|skipped\"}[$__rate_interval]))",
+          "legendFormat": "site not in Rucio",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "C",
+          "expr": "sum(rate(xrootd_openverify_cmsd_fallback_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"cmsd_verified|cmsd_cache\",reason=\"skipped\"}[$__rate_interval]))",
+          "legendFormat": "ignored path",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "D",
+          "expr": "sum(rate(xrootd_openverify_cmsd_fallback_total{instance=~\"$target\",xrootd_instance=~\"$daemon\",outcome=~\"retry_exhausted|transit\"}[$__rate_interval]))",
+          "legendFormat": "not found",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "sortBy": "Mean",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
       "type": "timeseries",
       "title": "Why CMSD was asked",
       "id": 19,
@@ -764,7 +1100,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 29
+        "y": 42
       },
       "description": "One reason per open, without stalls. empty = no usable copy in Rucio. exhausted = Rucio had copies and none was accepted. skipped = RUCIO_IGNORE_PREFIX. auth_error, timeout and error = the lookup failed.",
       "datasource": {
@@ -829,7 +1165,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 29
+        "y": 42
       },
       "description": "Includes repeated opens of clients that cmsd told to wait, so compare the causes, not the rate. An HTTP 404 alone does not prove that a file is unknown.",
       "datasource": {
@@ -894,7 +1230,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 38
+        "y": 51
       },
       "description": "Without stalls. Only cmsd_verified and cmsd_cache show that the file was readable.",
       "datasource": {
@@ -959,7 +1295,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 38
+        "y": 51
       },
       "description": "Without stalls. Only cmsd_verified and cmsd_cache show that the file was readable.",
       "datasource": {
@@ -1024,7 +1360,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 47
+        "y": 60
       },
       "description": "For checked CMSD redirects after no Rucio copy was accepted: the data server behind the redirect. same_domain is usually another server of a site that Rucio listed. Only catalog_disagree suggests a copy that Rucio does not know.",
       "datasource": {
@@ -1089,7 +1425,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 47
+        "y": 60
       },
       "description": "Opens for which no Rucio copy was accepted, without stalls. incoming_only = the client's tried list. openverify_only = failed checks, negative cache or quarantine. mixed = both.",
       "datasource": {
@@ -1154,7 +1490,7 @@
         "h": 9,
         "w": 16,
         "x": 0,
-        "y": 56
+        "y": 69
       },
       "description": "The last triedrc code of the client, for exhausted opens where its tried list matched a Rucio copy, without stalls. The code belongs to the request, not to one site.",
       "datasource": {
@@ -1219,7 +1555,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 56
+        "y": 69
       },
       "description": "Opens for which no Rucio copy was accepted: share where the client had already excluded every copy in its tried list, so OpenVerify had none left to check.",
       "datasource": {
@@ -1275,7 +1611,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 65
+        "y": 78
       },
       "collapsed": false,
       "panels": []
@@ -1288,7 +1624,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 66
+        "y": 79
       },
       "description": "Without stalls and without requests of HTTP clients, which never go to CMSD (0.5.21+). dirlist reads the redirector's own disk by default. The rest need another answer before CMSD can go.",
       "datasource": {
@@ -1353,7 +1689,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 66
+        "y": 79
       },
       "description": "rucio = HTTP request redirected to a checked Rucio copy (0.5.20+; 0.5.19 counts these as redirect). http_refused = HTTP request that Rucio cannot answer (0.5.21+). enoent can still become a redirect to transit. A stalled client asks again.",
       "datasource": {
@@ -1418,7 +1754,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 66
+        "y": 79
       },
       "description": "Without stalls and without requests of HTTP clients, which never go to CMSD (0.5.21+). Rucio cannot answer for user, group and unmerged files.",
       "datasource": {
@@ -1483,7 +1819,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 75
+        "y": 88
       },
       "collapsed": false,
       "panels": []
@@ -1496,7 +1832,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 76
+        "y": 89
       },
       "description": "All ignored opens, including stalls. CMSD verification remains enabled. Prefix series appear on first use.",
       "datasource": {
@@ -1561,7 +1897,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 76
+        "y": 89
       },
       "description": "SKIP_PREFIX such as /store/test/xrootd bypasses both lookup and verification. Excluded from checked accepts and recovery audit. Series appear on first use.",
       "datasource": {
@@ -1626,7 +1962,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 85
+        "y": 98
       },
       "collapsed": true,
       "panels": [
@@ -1638,7 +1974,7 @@
             "h": 4,
             "w": 5,
             "x": 0,
-            "y": 86
+            "y": 99
           },
           "description": "Expected writes only if auditing and inclusion of skipped recoveries were enabled throughout the range. Compare with writes plus failures. Counts are extrapolated.",
           "datasource": {
@@ -1693,7 +2029,7 @@
             "h": 4,
             "w": 5,
             "x": 5,
-            "y": 86
+            "y": 99
           },
           "description": "Estimated JSONL records written. Zero can mean auditing is disabled or no eligible recovery occurred.",
           "datasource": {
@@ -1748,7 +2084,7 @@
             "h": 4,
             "w": 4,
             "x": 10,
-            "y": 86
+            "y": 99
           },
           "description": "Investigate any failed writes before counting files. Check the directory, permissions and available space.",
           "datasource": {
@@ -1815,7 +2151,7 @@
             "h": 4,
             "w": 5,
             "x": 14,
-            "y": 86
+            "y": 99
           },
           "description": "0.5.14+ · Percentage of checked CMSD recoveries after candidate exhaustion with a successful trace write during the selected range. Expect 100% with full recovery tracing enabled throughout. Earlier redirects outside the sample may be missing. No data when the denominator is zero.",
           "datasource": {
@@ -1871,7 +2207,7 @@
             "h": 4,
             "w": 5,
             "x": 19,
-            "y": 86
+            "y": 99
           },
           "description": "Failed client trace writes across both selection rules in the selected range. Check disk space and permissions before relying on retry chains.",
           "datasource": {
@@ -1940,7 +2276,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 86
+        "y": 99
       },
       "collapsed": false
     },
@@ -1952,7 +2288,7 @@
         "h": 4,
         "w": 12,
         "x": 0,
-        "y": 87
+        "y": 100
       },
       "description": "Files that the background locator also found, as a share of the files that CMSD found and OpenVerify checked. This is the main figure for retiring CMSD. A file deleted in between lowers it. Only meaningful in shadow mode: in live mode CMSD is not asked for files that the locator found.",
       "datasource": {
@@ -2008,7 +2344,7 @@
         "h": 4,
         "w": 12,
         "x": 12,
-        "y": 87
+        "y": 100
       },
       "description": "Lookups skipped because the queue was full or too slow. They are missing from the other locator panels. If this grows, raise XRD_OPENVERIFY_LOCATE_WORKERS. All protocols.",
       "datasource": {
@@ -2075,7 +2411,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 91
+        "y": 104
       },
       "description": "absent: every site that was asked said no. unknown: not found, and at least one site gave no clear answer. In live mode only files that the locator did not find reach CMSD, so found stays near zero.",
       "datasource": {
@@ -2140,7 +2476,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 91
+        "y": 104
       },
       "description": "Files that CMSD found and the locator did not, by namespace and the result of the Rucio lookup. This must reach zero before CMSD can go.",
       "datasource": {
@@ -2307,7 +2643,7 @@
   "timezone": "",
   "title": "OpenVerify · CMSD retirement readiness",
   "uid": "openverify-cmsd-readiness",
-  "version": 8,
+  "version": 9,
   "weekStart": "",
   "description": "How much the redirector still needs cmsd. Requires OpenVerify 0.5.20 for shares and namespaces, and 0.6.0 for the locator. Counts include repeated opens of the same client. File names stay in the private audit and trace files."
 }
