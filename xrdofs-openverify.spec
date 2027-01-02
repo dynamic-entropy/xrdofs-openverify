@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.6.4
+Version:        0.6.5
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,11 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Sat Jan 02 2027 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.5-1
+- Clients that read a file and want a second server get an error if they have all copies in Rucio. Before, they went to
+  the locator and cmsd.
+- Locator: list a copy only once if a site has two RSEs for the same files.
+
 * Sat Jan 02 2027 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.4-1
 - Locator: find all sites that have a file, and sort them for each client like copies in Rucio.
 
