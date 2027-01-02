@@ -1,52 +1,52 @@
 {
   // Steps follow OpenVerifyFile::open in src/XrdOfsOpenVerifyFile.cc.
   // [from, to, text, options]. A step without `to` happens inside the redirector and lights up a part of it.
-  const ask = ["client", "plugin", "The client opens a file by its name."];
-  const list = ["plugin", "rucio", "OpenVerify asks Rucio for all copies, unless it did so in the last 60 seconds. Copies on tape are dropped."];
-  const empty = ["rucio", "plugin", "Rucio does not know the file."];
-  const miss = ["plugin", "", "There is no recent result for the copy at site A.", { part: "results" }];
-  const healthy = ["plugin", "", "Site A is not in quarantine. The check gets a free slot.", { part: "slots" }];
-  const check = (site, text, options) => ["plugin", site, text, { probe: true, ...options }];
-  const go = (site, text = `The client goes to site ${site.toUpperCase()} and reads the file there.`) => ["client", site, text, { hop: true }];
+  const ask = ["client", "plugin", "Read open for an LFN. The path is normalized to start at the first /store/."];
+  const list = ["plugin", "rucio", "list_replicas on a cache miss. Tape replicas are discarded and the rest ordered: site A, site B."];
+  const empty = ["rucio", "plugin", "Empty replica list. It is cached for 60 s."];
+  const miss = ["plugin", "", "Result cache miss for the replica at site A.", { part: "results" }];
+  const admit = ["plugin", "", "Site A is not quarantined. This open becomes the single-flight leader and is admitted.", { part: "slots" }];
+  const probe = (site, text, options) => ["plugin", site, text, { probe: true, ...options }];
+  const redirect = (site, text = `Redirect to the PFN at site ${site.toUpperCase()}. The client opens it directly.`) => ["client", site, text, { hop: true }];
   const cases = [
-    { name: "First copy works", outcome: "One check, then a redirect.", steps: [
-      ask, list, miss, healthy,
-      check("a", "It opens the file at site A, asks for its size, and reads the first and the last byte. That works."),
-      ["plugin", "", "The result is kept for 120 seconds.", { part: "results" }], go("a")] },
-    { name: "First copy is broken", outcome: "The client never notices site A.", broken: "a", steps: [
+    { name: "First replica passes", outcome: "Outcome: rucio_verified, attempt 1.", steps: [
+      ask, list, miss, admit,
+      probe("a", "Probe of site A: open, stat, vector read of the first and last byte. All succeed."),
+      ["plugin", "", "Positive entry for 120 s. The score of site A decays.", { part: "results" }], redirect("a")] },
+    { name: "First replica fails", outcome: "Outcome: rucio_verified, attempt 2.", broken: "a", steps: [
       ask, list, miss,
-      check("a", "The file at site A cannot be read.", { fail: true }),
-      ["plugin", "", "The failure is kept for about 15 seconds, and the score of site A gets worse.", { part: "scores" }],
-      check("b", "The copy at site B can be read."), go("b")] },
-    { name: "Asked recently", outcome: "No network traffic, except with the client.", steps: [
+      probe("a", "Probe of site A fails or times out.", { fail: true }),
+      ["plugin", "", "Negative entry for 15 s ±20%. The score of site A rises, and its endpoint is added to the local tried= list.", { part: "scores" }],
+      probe("b", "Probe of site B succeeds."), redirect("b")] },
+    { name: "Cached result", outcome: "Outcome: rucio_cache. No outbound request.", steps: [
       ask,
-      ["plugin", "", "The list of copies is still known from the last request.", { part: "copies" }],
-      ["plugin", "", "The copy at site A passed a check less than 120 seconds ago.", { part: "results" }], go("a")] },
-    { name: "Site in quarantine", outcome: "No time is lost at a site that is down.", broken: "a", steps: [
+      ["plugin", "", "Replica list cache hit, at most 60 s old. Ordering is reapplied for this client.", { part: "copies" }],
+      ["plugin", "", "Positive entry for the replica at site A, at most 120 s old.", { part: "results" }], redirect("a")] },
+    { name: "Site quarantined", outcome: "Outcome: rucio_verified, attempt 2. Site A is not contacted.", broken: "a", steps: [
       ask, list, miss,
-      ["plugin", "", "Site A failed too often. It is in quarantine and is skipped. About once a minute, one request checks it again.", { part: "scores" }],
-      check("b", "The copy at site B can be read."), go("b")] },
-    { name: "Not in Rucio", outcome: "cmsd is the last resort, and its answer is checked too.", steps: [
+      ["plugin", "", "Site A is quarantined and no recovery probe is due, so the replica is skipped.", { part: "scores" }],
+      probe("b", "Probe of site B succeeds."), redirect("b")] },
+    { name: "cmsd fallback", outcome: "Outcome: cmsd_verified.", steps: [
       ask, list, empty,
-      ["plugin", "cmsd", "OpenVerify asks cmsd, the normal way to find files."],
-      ["cmsd", "plugin", "cmsd names the next host. Here that is site B, but often it is a regional redirector."],
-      check("b", "The check follows that redirect and reads the file. If it fails, cmsd is asked for another host, up to three times."),
-      go("b")] },
-    { name: "Not in Rucio, with locator", outcome: "Found without cmsd.", steps: [
+      ["plugin", "cmsd", "The open is forwarded to the wrapped OFS, which queries cmsd with the merged tried= list."],
+      ["cmsd", "plugin", "cmsd selects an endpoint: site B here, a regional redirector in many cases. A stall would be passed to the client."],
+      probe("b", "Probe of that endpoint, following its redirects. On failure cmsd is queried again, up to 3 attempts."),
+      redirect("b", "cmsd's redirect is returned to the client.")] },
+    { name: "Live locator", outcome: "Outcome: locator_verified. cmsd is not queried.", steps: [
       ask, list, empty,
-      check("a", "The locator asks the sites whether they have the file. Site A says no."),
-      check("b", "Site B says yes. The locator remembers the site for other files in the same directory."),
-      check("b", "The usual check follows: the file at site B can be read."), go("b")] },
-    { name: "Not in Rucio, over HTTP", outcome: "An HTTP client is never sent into cmsd, where its redirects would not work.", steps: [
+      probe("a", "Stat to every site, sent in parallel. Site A: not found."),
+      probe("b", "Site B: found. The site is recorded for this directory."),
+      probe("b", "Probe of the replica at site B succeeds."), redirect("b")] },
+    { name: "HTTP, no replica", outcome: "Outcome: http_refused. AAA regional redirectors do not serve HTTPS, so cmsd is not queried.", steps: [
       ask, list, empty,
-      ["plugin", "client", "The client gets an error at once. For paths in /store this is normally 502.", { fail: true }]] },
-    { name: "Queue is full", outcome: "Under too much load, it behaves like a normal redirector.", steps: [
+      ["plugin", "client", "502 for paths covered by a static xrootd.redirect, normally /store. Otherwise 404.", { fail: true }]] },
+    { name: "Queue full", outcome: "Outcome: rucio_unverified. No negative entry, no change to the site's score.", steps: [
       ask, list, miss,
-      ["plugin", "", "All slots are in use and 128 checks are already waiting.", { part: "slots" }],
-      go("a", "The client goes to site A without a check. Metrics count this separately.")] },
+      ["plugin", "", "128 leaders are already queued. The probe is not admitted.", { part: "slots" }],
+      redirect("a", "The redirect to site A is passed through unverified.")] },
   ];
-  const parts = { copies: "List of copies", results: "Check results", scores: "Site scores", slots: "Check slots" };
-  const names = { client: ["Client"], rucio: ["Rucio", "catalogue"], cmsd: ["cmsd", "cluster"], a: ["Site A"], b: ["Site B"] };
+  const parts = { copies: "Replica list cache", results: "Result cache", scores: "Site health (EWMA)", slots: "Admission control" };
+  const names = { client: ["Client"], rucio: ["Rucio", "catalogue"], cmsd: ["cmsd", "manager"], a: ["Site A"], b: ["Site B"] };
   const wide = {
     size: [760, 470], box: [110, 62], part: [176, 36],
     client: [75, 225], plugin: [330, 225, 210, 270], rucio: [685, 50], cmsd: [685, 158], a: [685, 290], b: [685, 400],
@@ -68,7 +68,7 @@
     const [x2, y2, w2 = layout.box[0], h2 = layout.box[1]] = layout[to];
     const sideways = layout === wide, right = Math.sign(x2 - x1), down = Math.sign(y2 - y1);
     const clamp = (v, middle, size) => Math.max(middle - size / 2 + 14, Math.min(middle + size / 2 - 14, v));
-    // Each line ends at the edge of its box. Replies and repeated checks run beside the first line.
+    // Each line ends at the edge of its box. Replies and repeated probes run beside the first line.
     return sideways
       ? [x1 + right * w1 / 2, clamp(y2, y1, h1) + lane, x2 - right * (w2 / 2 + 8), clamp(y1, y2, h2) + lane]
       : [clamp(x2, x1, w1) + lane, y1 + down * h1 / 2, clamp(x1, x2, w2) + lane, y2 - down * (h2 / 2 + 8)];
@@ -119,7 +119,7 @@
     byId("outcome").textContent = last ? scene.outcome : "";
     byId("back").disabled = step === 0;
     byId("next").disabled = last;
-    byId("play").textContent = timer ? "Pause" : last ? "Play again" : "Play";
+    byId("play").textContent = timer ? "Pause" : last ? "Replay" : "Play";
   }
 
   function pause() {
