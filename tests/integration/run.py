@@ -109,8 +109,8 @@ class TokenSite(http.server.ThreadingHTTPServer):
             url = urllib.parse.urlsplit(self.path)
             tokens = [self.headers.get("Authorization", ""), *urllib.parse.parse_qs(url.query).get("authz", [])]
             allowed = "Bearer secret" in tokens or self.command == "HEAD" and self.connection.getpeercert()
-            file = self.server.root / url.path.lstrip("/")
-            exists = file.is_file()
+            file = (self.server.root / url.path.lstrip("/")).resolve()
+            exists = file.is_relative_to(self.server.root.resolve()) and file.is_file()
             content = file.read_bytes() if exists else b""
             first, last = 0, len(content) - 1
             byte_range = self.headers.get("Range", "")
@@ -678,7 +678,8 @@ class TokenLoginTest(PluginTest):
     def test_login_without_a_token(self):
         cluster.put(SITE_A, self.lfn)
         self.rucio.replicas[self.lfn] = [self.a]
-        self.assertIsNone(cluster.read(self.lfn, BEARER_TOKEN=""))
+        # XrdCl also looks for a token in $XDG_RUNTIME_DIR and /tmp, but not after a file that it cannot open.
+        self.assertIsNone(cluster.read(self.lfn, BEARER_TOKEN="", BEARER_TOKEN_FILE="/dev/null/token"))
 
     def test_locator(self):
         cluster.put(SITE_A, self.lfn)
