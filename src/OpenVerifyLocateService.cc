@@ -32,17 +32,6 @@ int PositiveEnv(const char* name, int fallback, int max) {
     return value > 0 ? std::min(value, max) : fallback;
 }
 
-std::vector<std::string> SplitCommas(const std::string& in) {
-    std::vector<std::string> out;
-    size_t start = 0;
-    while (start <= in.size()) {
-        const auto end = std::min(in.find(',', start), in.size());
-        if (end > start) out.push_back(in.substr(start, end - start));
-        start = end + 1;
-    }
-    return out;
-}
-
 OpenVerifyCmsdAnswer CmsdAnswer(const std::string& outcome) {
     using Answer = OpenVerifyCmsdAnswer;
     if (outcome == "cmsd_verified" || outcome == "cmsd_cache") return Answer::Found;
@@ -94,7 +83,7 @@ std::unique_ptr<OpenVerifyLocateService> OpenVerifyLocateService::FromEnv(XrdSys
     const std::string prefixes =
         Env("XRD_OPENVERIFY_LOCATE_PREFIX", live ? "/store" : "/store/user,/store/group,/store/unmerged");
     config.prefixes = OpenVerifyRucioParseIgnorePrefixes(prefixes);
-    config.redirectors = SplitCommas(Env("XRD_OPENVERIFY_LOCATE_REDIRECTORS", "xrootd-cms.infn.it"));
+    config.redirectors = OpenVerifyRedirectors();
     // Set by systemd (StateDirectory). The folder stays after a reboot.
     const std::string state = Env("STATE_DIRECTORY", "");
     if (!state.empty()) config.sites_path = state.substr(0, state.find(':')) + "/openverify-sites.json";

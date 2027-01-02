@@ -114,7 +114,7 @@ Same meanings as before:
 | `queue_admissions_total` | `result` | Inflight queue gate (`admitted` \| `queue_full` \| `queue_timeout` \| `host_busy` \| `cmsd_limit`, 0.5.18+) |
 | `host_busy_total` | `host`,`port` | Leader rejected: this host already held 50% of `MAX_INFLIGHT` |
 | `singleflight_requests_total` | `role` | Leader runs verify; follower waits |
-| `verify_failures_total` | `source`,`host`,`port`,`protocol`,`reason` | Failed verifies by locate path (`rucio`\|`cmsd`) and target |
+| `verify_failures_total` | `source`,`host`,`port`,`protocol`,`reason` | Failed verifies by locate path (`rucio`\|`cmsd`) and target. `reason="other_federation"` (0.6.6+): the copy is listed at a redirector, which sent the check to a server with another domain |
 | `verify_probes_total` | `source`,`host`,`port`,`protocol`,`result` | Actual `open_verify` runs (`success`\|`failure`). Cache hits are not probes. Use this for per-site query rate. `protocol` is `root` or `davs` (0.5.20+, also on `verify_failures_total`) |
 
 `reason` includes `operation_expired`, `socket_timeout`, `auth_failed`,

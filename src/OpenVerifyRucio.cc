@@ -4,6 +4,7 @@
 #include <curl/curl.h>
 #include <netinet/in.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include "OpenVerifyRucioCurlPool.hh"
 #include "OpenVerifyRucioListCache.hh"
 #include "OpenVerifyRucioSelector.hh"
+#include "OpenVerifySiteMap.hh"
 #include "XrdNet/XrdNetAddrInfo.hh"
 #include "XrdSec/XrdSecEntity.hh"
 
@@ -613,6 +615,7 @@ OpenVerifyRucioListResult OpenVerifyRucio::DoListReplicas(const std::string& lfn
 
 void OpenVerifyRucio::Order(std::vector<OpenVerifyRucioCandidate>& candidates, const std::string& client_ip) const {
     if (m_selector && !candidates.empty()) m_selector->Order(candidates, {client_ip});
+    std::ranges::stable_partition(candidates, [](const auto& c) { return !OpenVerifyIsRedirector(c.host); });
 }
 
 OpenVerifyRucioListResult OpenVerifyRucio::ListReplicas(const std::string& lfn, const std::string& scheme,

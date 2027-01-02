@@ -307,7 +307,7 @@ XRD_OPENVERIFY_LOCATE=shadow   # or live
 | `XRD_OPENVERIFY_LOCATE_PREFIX` | `/store/user,/store/group,/store/unmerged`; `/store` in live mode | Paths to look for. |
 | `XRD_OPENVERIFY_LOCATE_WORKERS` | `8`; `64` in live mode | Lookups at once. If 1000 more are waiting, new ones are dropped. |
 | `XRD_OPENVERIFY_LOCATE_TIMEOUT` | `5` | Seconds for a search to find the file (`10` seconds per step in 0.6.0). |
-| `XRD_OPENVERIFY_LOCATE_REDIRECTORS` | `xrootd-cms.infn.it` | Root endpoints in Rucio that are redirectors. They are asked last, and not at all in live mode. |
+| `XRD_OPENVERIFY_LOCATE_REDIRECTORS` | `xrootd-cms.infn.it` | Root endpoints in Rucio that are redirectors of a federation. The locator asks them last, and not at all in live mode. Copies that Rucio lists there are also tried last (0.6.6+). The check of such a copy fails if it ends at a server with another domain, because the redirector then sent it to another federation. |
 
 How it works:
 

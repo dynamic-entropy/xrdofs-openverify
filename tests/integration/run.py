@@ -735,6 +735,34 @@ class CountryTest(PluginTest):
         self.assertEqual(cluster.read(self.lfn), SITE_A)
 
 
+class RedirectorTest(PluginTest):
+    """Rucio lists a redirector as the endpoint of site A."""
+
+    settings = {"XRD_OPENVERIFY_LOCATE_REDIRECTORS": f"{SITE_A},127.0.0.1"}
+
+    def test_it_is_the_last_choice(self):
+        for site in SITE_A, SITE_B:
+            cluster.put(site, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a, self.b]
+        self.assertEqual(cluster.read(self.lfn), SITE_B)
+
+    def test_it_has_the_only_copy(self):
+        cluster.put(SITE_A, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a]
+        self.assertEqual(cluster.read(self.lfn), SITE_A)
+
+    def test_a_check_for_cmsd_does_not_count(self):
+        """Files from cmsd may come from another federation."""
+        cluster.put(CMSD_SERVER, self.lfn)
+        self.rucio.down = True
+        self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
+        self.rucio.down = False
+        # cmsd knows its server by the address of the connection.
+        self.rucio.replicas[self.lfn] = [f"127.0.0.1:{cluster.ports[CMSD_SERVER]}"]
+        self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
+        self.wait_for_metric("verify_probes_total", source="rucio", host="127.0.0.1", result="success")
+
+
 class RestartTest(PluginTest):
     """Starts while Rucio is down."""
 

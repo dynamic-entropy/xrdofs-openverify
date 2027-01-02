@@ -1,6 +1,8 @@
 #include "OpenVerifySiteMap.hh"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <nlohmann/json.hpp>
 #include <sstream>
 
@@ -106,6 +108,32 @@ std::vector<std::string> OpenVerifySiteNames(const std::string& body) {
         out.push_back(name);
     }
     return out;
+}
+
+const std::vector<std::string>& OpenVerifyRedirectors() {
+    static const auto redirectors = [] {
+        const char* env = std::getenv("XRD_OPENVERIFY_LOCATE_REDIRECTORS");
+        std::stringstream list(env && *env ? env : "xrootd-cms.infn.it");
+        std::vector<std::string> hosts;
+        for (std::string host; std::getline(list, host, ',');) {
+            if (!host.empty()) hosts.push_back(host);
+        }
+        return hosts;
+    }();
+    return redirectors;
+}
+
+bool OpenVerifyIsRedirector(const std::string& host) {
+    return std::ranges::find(OpenVerifyRedirectors(), host) != OpenVerifyRedirectors().end();
+}
+
+bool OpenVerifyLeftFederation(const std::string& redirector, const std::string& server) {
+    const auto is_name = [](const std::string& host) {
+        return host.find(':') == host.npos && std::ranges::any_of(host, [](unsigned char c) { return std::isalpha(c); });
+    };
+    const auto dot = redirector.find('.');
+    if (dot == redirector.npos || !is_name(redirector) || !is_name(server)) return false;
+    return !server.ends_with(redirector.substr(dot));
 }
 
 std::optional<OpenVerifySite> OpenVerifyParseSite(const std::string& body,

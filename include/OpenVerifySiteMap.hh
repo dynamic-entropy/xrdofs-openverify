@@ -44,5 +44,12 @@ std::vector<std::string> OpenVerifySiteNames(const std::string& body);
 // Empty when the reply is not usable or has no such endpoint.
 std::optional<OpenVerifySite> OpenVerifyParseSite(const std::string& body, const std::vector<std::string>& redirectors);
 
+// Root endpoints in Rucio that are federation redirectors, from XRD_OPENVERIFY_LOCATE_REDIRECTORS. They send clients
+// on to other federations if they do not find a file.
+const std::vector<std::string>& OpenVerifyRedirectors();
+bool OpenVerifyIsRedirector(const std::string& host);
+// True if a check that started at a redirector ended at a server with another domain. False for addresses without a name.
+bool OpenVerifyLeftFederation(const std::string& redirector, const std::string& server);
+
 // True for an absolute, normalized path that needs no URL encoding.
 bool OpenVerifyLocatablePath(const std::string& lfn);

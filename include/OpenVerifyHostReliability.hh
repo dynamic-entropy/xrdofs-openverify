@@ -12,7 +12,8 @@
 // not move a site's EWMA: the server answered, or the probe URL was ours.
 inline bool OpenVerifyFailureAffectsSiteHealth(const std::string& reason) {
     return reason != "openverify_empty_file" && reason != "openverify_invalid_key" &&
-           reason != "openverify_cleartext_bearer" && reason != "openverify_token_file_error";
+           reason != "openverify_cleartext_bearer" && reason != "openverify_token_file_error" &&
+           reason != "other_federation";
 }
 
 // Per-(host,port) verify outcomes only (post-redirect): attempts, successes, failures.

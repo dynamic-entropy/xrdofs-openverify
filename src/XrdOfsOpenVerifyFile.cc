@@ -10,6 +10,7 @@
 
 #include "OpenVerifyAudit.hh"
 #include "OpenVerifyCacheKey.hh"
+#include "OpenVerifySiteMap.hh"
 #include "OpenVerifyStaticRedirect.hh"
 #include "OpenVerifyTimeout.hh"
 #include "OpenVerifyTried.hh"
@@ -301,7 +302,10 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         rc = SFS_REDIRECT;
         OpenVerifyMetrics::RedirectTimer hop(m_metrics);
 
-        const auto key = MakeOpenVerifyCacheKey(verify_path, hostStr, portVal, http_scheme);
+        const auto url = MakeOpenVerifyCacheKey(verify_path, hostStr, portVal, http_scheme);
+        // At a redirector this check is stricter than the one for cmsd, so they do not share results.
+        const bool is_redirector = OpenVerifyIsRedirector(hostStr);
+        const auto key = is_redirector ? "federation " + url : url;
         const auto cached = m_cache.Get(key);
         // Opaque is only for bearer extraction inside open_verify — never put on the
         // probe URL (Rucio verifies a concrete PFN; client tried=/gsiusrpxy must not apply).
@@ -321,17 +325,21 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
                     std::string final_host;
                     int final_port = -1;
                     std::string fail_stage;
-                    const auto st = open_verify(key, opaque, client, OpenVerifyTimeoutSeconds(), &final_host,
-                                                &final_port, &fail_stage);
+                    auto st = open_verify(url, opaque, client, OpenVerifyTimeoutSeconds(), &final_host, &final_port,
+                                          &fail_stage);
+                    if (st.IsOK() && is_redirector && OpenVerifyLeftFederation(hostStr, final_host)) {
+                        fail_stage = "redirect";
+                        st = XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errNotFound, 0, "other_federation"};
+                    }
                     if (st.IsOK()) {
-                        m_metrics.RecordVerifySuccess(source, hostStr, portVal, KeyIsHttp(key));
+                        m_metrics.RecordVerifySuccess(source, hostStr, portVal, KeyIsHttp(url));
                         m_host_reliability.RecordVerifySuccess(hostStr, portVal);
                         // Store DS for metrics/cache completeness; do not rewrite Rucio redirect to it.
                         m_cache.PutPositive(key, std::chrono::seconds(120), std::move(final_host), final_port);
                     } else {
                         const std::string failure_reason =
                             st.GetErrorMessage().empty() ? "openverify_failure" : st.GetErrorMessage();
-                        m_metrics.RecordVerifyFailure(source, hostStr, portVal, KeyIsHttp(key), failure_reason);
+                        m_metrics.RecordVerifyFailure(source, hostStr, portVal, KeyIsHttp(url), failure_reason);
                         if (debug) {
                             LogOpenVerifyFail(m_log, source, hostPort, failure_reason, pathStr, fail_stage);
                         }

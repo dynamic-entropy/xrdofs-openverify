@@ -219,6 +219,14 @@ void Test_AllCopiesAreFound() {
     Expect(f.Count("/store/user/u/d/2") == 2 && f.last.others.size() == 1, "the directory has two sites");
 }
 
+void Test_Redirectors() {
+    Expect(OpenVerifyIsRedirector("xrootd-cms.infn.it") && !OpenVerifyIsRedirector("t2-xrdcms.lnl.infn.it"), "default");
+    const auto left = [](const std::string& server) { return OpenVerifyLeftFederation("xrootd-cms.infn.it", server); };
+    Expect(!left("xs-1.cr.cnaf.infn.it") && !left("xrootd-cms.infn.it"), "servers of the federation");
+    Expect(left("eos.cms.rcac.purdue.edu") && left("notinfn.it"), "servers of another federation");
+    Expect(!left("") && !left("192.0.2.1") && !left("2001:db8::1") && !left("[2001:db8::1]"), "the name is not known");
+}
+
 void Test_TwoRsesWithTheSameFiles() {
     Fixture f;
     const auto stage = [](const std::string& name) {
@@ -845,12 +853,14 @@ int main() {
     setenv("XRD_OPENVERIFY_METRICS_INSTANCE", "", 1);
     setenv("XRD_OPENVERIFY_AUDIT", "1", 1);
     setenv("XRD_OPENVERIFY_AUDIT_PATH", (base + "/audit.jsonl").c_str(), 1);
+    unsetenv("XRD_OPENVERIFY_LOCATE_REDIRECTORS");
 
     Test_Pfn();
     Test_SiteNames();
     Test_Paths();
     Test_OneBroadcastPerDirectory();
     Test_AllCopiesAreFound();
+    Test_Redirectors();
     Test_TwoRsesWithTheSameFiles();
     Test_TheOtherCopiesCanBeLate();
     Test_WrongHintStillFindsTheFile();

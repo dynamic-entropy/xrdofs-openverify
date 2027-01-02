@@ -35,7 +35,8 @@ class XrdSysError;
 // XRD_OPENVERIFY_LOCATE_WORKERS      lookups at once (default 8; 64 in live mode)
 // XRD_OPENVERIFY_LOCATE_TIMEOUT      seconds for a search to find the file (default 5)
 // XRD_OPENVERIFY_LOCATE_REDIRECTORS  root endpoints in Rucio that are federation redirectors. They are
-//                                    asked last, and not at all in live mode (default xrootd-cms.infn.it)
+//                                    asked last, and not at all in live mode (default xrootd-cms.infn.it).
+//                                    Copies that Rucio lists there are also tried last
 //
 // With XRD_OPENVERIFY_AUDIT=1, disagreements go to <XRD_OPENVERIFY_AUDIT_PATH>.locate.jsonl.
 class OpenVerifyLocateService {

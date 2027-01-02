@@ -113,6 +113,7 @@ add_test(NAME openverify_singleflight_tests COMMAND openverify_singleflight_test
 add_executable(openverify_rucio_tests
     tests/OpenVerifyRucioTests.cc
     src/OpenVerifyRucio.cc
+    src/OpenVerifySiteMap.cc
     src/OpenVerifyRucioSelector.cc
     src/OpenVerifyGeo.cc
     src/OpenVerifyRucioListCache.cc
@@ -140,6 +141,7 @@ add_executable(openverify_rucio_listcache_tests
     tests/OpenVerifyRucioListCacheTests.cc
     src/OpenVerifyRucioListCache.cc
     src/OpenVerifyRucio.cc
+    src/OpenVerifySiteMap.cc
     src/OpenVerifyRucioSelector.cc
     src/OpenVerifyGeo.cc
     src/OpenVerifyRucioCurlPool.cc
