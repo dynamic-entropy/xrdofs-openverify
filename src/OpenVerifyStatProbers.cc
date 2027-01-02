@@ -2,19 +2,24 @@
 
 #include <curl/curl.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
 
 #include "XProtocol/XProtocol.hh"
+#include "XrdCl/XrdClDefaultEnv.hh"
 #include "XrdCl/XrdClFileSystem.hh"
 
 namespace {
@@ -28,13 +33,21 @@ constexpr long kConnectionsPerHost = 4;
 // server, so keep them all. With too few, the threads only do handshakes and the stats time out.
 constexpr long kIdleConnections = 1000;
 constexpr size_t kHttpThreads = 4;
+// Short, because a server can also be slow for a moment.
+constexpr std::chrono::minutes kAvoidSilentServer{1};
+constexpr int kServersPerStat = 3;
 
+// The endpoint of a site is often a redirector, and it can keep sending clients to a data server that is down. Then
+// ask it again for another server, and do not wait for that server in the next requests.
 class RootProber {
    public:
     RootProber(const OpenVerifyStatCredentials& credentials, int timeout) : m_timeout(timeout) {
         if (!credentials.cert.empty() && !credentials.key.empty()) {
             m_cgi = "?xrd.gsiusrcrt=" + credentials.cert + "&xrd.gsiusrkey=" + credentials.key;
         }
+        // XrdCl looks for expired requests only every 15 seconds. That is too late to ask again.
+        // XRD_TIMEOUTRESOLUTION has priority.
+        XrdCl::DefaultEnv::GetEnv()->PutInt("TimeoutResolution", 1);
     }
 
     ~RootProber() {
@@ -45,25 +58,89 @@ class RootProber {
     void Stat(const std::string& pfn, Done done) {
         const XrdCl::URL url(pfn);
         if (!url.IsValid()) return done(Answer::Error);
-        XrdCl::FileSystem* fs = nullptr;
+        Endpoint* endpoint = nullptr;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            auto& slot = m_hosts[url.GetHostId()];
-            if (!slot)
-                slot = std::make_unique<XrdCl::FileSystem>(XrdCl::URL("root://" + url.GetHostId() + "/" + m_cgi));
-            fs = slot.get();
+            endpoint = &m_endpoints[url.GetHostId()];
+            if (!endpoint->fs) {
+                endpoint->fs =
+                    std::make_unique<XrdCl::FileSystem>(XrdCl::URL("root://" + url.GetHostId() + "/" + m_cgi));
+            }
             ++m_pending;
         }
-        auto handler = std::make_unique<Handler>(*this, std::move(done));
-        const auto status = fs->Stat(url.GetPath(), handler.get(), static_cast<uint16_t>(m_timeout));
-        if (status.IsOK()) {
-            handler.release();  // deletes itself
-        } else {
-            handler->Finish(FromError(status));
-        }
+        Send({*endpoint, url.GetPath(), Clock::now() + std::chrono::seconds(m_timeout), std::move(done)});
     }
 
    private:
+    using Clock = std::chrono::steady_clock;
+
+    struct Endpoint {
+        std::unique_ptr<XrdCl::FileSystem> fs;
+        bool redirects{false};
+        std::map<std::string, Clock::time_point> silent;  // server -> avoid it until then
+    };
+
+    struct Request {
+        Endpoint& endpoint;
+        std::string path;
+        Clock::time_point deadline;
+        Done done;
+        bool no_limit{false};  // wait as long as there is time
+        std::set<std::string> avoid{};
+
+        int SecondsLeft() const {
+            return static_cast<int>(std::chrono::floor<std::chrono::seconds>(deadline - Clock::now()).count());
+        }
+    };
+
+    void Send(Request request) {
+        // The first request has just been made, so some microseconds are gone.
+        int timeout = std::max(1, request.SecondsLeft() + 1);
+        request.avoid.clear();
+        {
+            const auto now = Clock::now();
+            std::lock_guard<std::mutex> lock(m_mutex);
+            auto& endpoint = request.endpoint;
+            std::erase_if(endpoint.silent, [&](const auto& server) { return server.second <= now; });
+            for (const auto& server : endpoint.silent) request.avoid.insert(server.first);
+            // Leave time for other servers.
+            if (endpoint.redirects && !request.no_limit) {
+                timeout = std::min(timeout, (m_timeout + kServersPerStat - 1) / kServersPerStat);
+            }
+        }
+        std::string path = request.path;
+        for (const auto& server : request.avoid)
+            path += (path.size() == request.path.size() ? "?tried=" : ",") + server;
+        // "resel" asks for another server. Without it, some redirectors refuse if the list has more than one name.
+        if (!request.avoid.empty()) path += "&triedrc=resel";
+        auto& fs = *request.endpoint.fs;
+        auto handler = std::make_unique<Handler>(*this, std::move(request));
+        const auto status = fs.Stat(path, handler.get(), static_cast<uint16_t>(timeout));
+        if (status.IsOK()) {
+            handler.release();  // deletes itself
+        } else {
+            Finish(handler->request, FromError(status));
+        }
+    }
+
+    void HandleError(Request request, const XrdCl::XRootDStatus& status, const std::set<std::string>& silent) {
+        const auto answer = FromError(status);
+        if (answer == Answer::NoReply && !request.no_limit && request.SecondsLeft() >= 1) {
+            const bool new_silent = !std::ranges::includes(request.avoid, silent);
+            // Without a silent server, the redirector itself is slow.
+            request.no_limit = silent.empty() && status.code == XrdCl::errOperationExpired;
+            if (new_silent || request.no_limit) return Send(std::move(request));
+        }
+        // If the redirector has no server left, it says that the file does not exist.
+        Finish(request, answer);
+    }
+
+    void Finish(const Request& request, Answer answer) {
+        request.done(answer);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (--m_pending == 0) m_idle.notify_all();
+    }
+
     static Answer FromError(const XrdCl::XRootDStatus& status) {
         switch (status.code) {
             case XrdCl::errErrorResponse:
@@ -80,31 +157,36 @@ class RootProber {
         }
     }
 
-    class Handler : public XrdCl::ResponseHandler {
-       public:
-        Handler(RootProber& prober, Done done) : m_prober(prober), m_done(std::move(done)) {}
+    struct Handler : public XrdCl::ResponseHandler {
+        Handler(RootProber& owner, Request r) : prober(owner), request(std::move(r)) {}
 
-        void HandleResponse(XrdCl::XRootDStatus* status, XrdCl::AnyObject* response) override {
+        // `servers` are those that got the request, in this order. XrdCl can have tried several.
+        void HandleResponseWithHosts(XrdCl::XRootDStatus* status, XrdCl::AnyObject* response,
+                                     XrdCl::HostList* servers) override {
             const std::unique_ptr<Handler> self(this);
             const std::unique_ptr<XrdCl::XRootDStatus> st(status);
             const std::unique_ptr<XrdCl::AnyObject> body(response);
-            if (st->IsOK()) {
-                XrdCl::StatInfo* info = nullptr;
-                if (body) body->Get(info);
-                return Finish(info && info->TestFlags(XrdCl::StatInfo::IsDir) ? Answer::Directory : Answer::Found);
+            const std::unique_ptr<XrdCl::HostList> hosts(servers);
+            std::set<std::string> silent;
+            if (hosts && hosts->size() > 1) {
+                const auto site = hosts->front().url.GetHostId();
+                for (const auto& host : *hosts) {
+                    if (host.url.GetHostId() == site) continue;
+                    // XrdCl sets the flags when the server replies.
+                    if (!host.flags) silent.insert(host.url.GetHostName());
+                }
+                std::lock_guard<std::mutex> lock(prober.m_mutex);
+                request.endpoint.redirects = true;
+                for (const auto& name : silent) request.endpoint.silent[name] = Clock::now() + kAvoidSilentServer;
             }
-            Finish(FromError(*st));
+            if (!st->IsOK()) return prober.HandleError(std::move(request), *st, silent);
+            XrdCl::StatInfo* info = nullptr;
+            if (body) body->Get(info);
+            prober.Finish(request, info && info->TestFlags(XrdCl::StatInfo::IsDir) ? Answer::Directory : Answer::Found);
         }
 
-        void Finish(Answer answer) {
-            m_done(answer);
-            std::lock_guard<std::mutex> lock(m_prober.m_mutex);
-            if (--m_prober.m_pending == 0) m_prober.m_idle.notify_all();
-        }
-
-       private:
-        RootProber& m_prober;
-        Done m_done;
+        RootProber& prober;
+        Request request;
     };
 
     const int m_timeout;
@@ -112,7 +194,7 @@ class RootProber {
     std::mutex m_mutex;
     std::condition_variable m_idle;
     size_t m_pending{0};
-    std::unordered_map<std::string, std::unique_ptr<XrdCl::FileSystem>> m_hosts;
+    std::unordered_map<std::string, Endpoint> m_endpoints;
 };
 
 size_t Discard(char*, size_t size, size_t count, void*) { return size * count; }

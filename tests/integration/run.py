@@ -18,7 +18,9 @@ import pathlib
 import shutil
 import signal
 import socket
+import socketserver
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -36,6 +38,7 @@ SITE_B = "127.0.0.4"
 LATE_SITE = "127.0.0.5"  # down until a test starts it
 HTTPS_SITE = "127.0.0.6"
 TOKEN_SITE = "127.0.0.7"
+SILENT_SERVER = "127.0.0.8"
 
 
 def free_port():
@@ -127,6 +130,45 @@ class TokenSite(http.server.ThreadingHTTPServer):
                 self.wfile.write(body)
 
         do_HEAD = do_GET
+
+
+class SiteRedirector(socketserver.ThreadingTCPServer):
+    """The XRootD redirector of a site. It sends stats to the first server that is not in `tried`, and opens to the
+    last one. Real ones on loopback addresses cannot tell their servers apart."""
+
+    daemon_threads = True
+
+    def __init__(self, *servers):
+        super().__init__(("127.0.0.1", 0), self.Handler)
+        self.servers = servers
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    class Handler(socketserver.StreamRequestHandler):
+        def reply(self, stream, status, body=b""):
+            self.wfile.write(stream + struct.pack(">Hi", status, len(body)) + body)
+
+        def handle(self):
+            OK, ERROR, REDIRECT = 0, 4003, 4004
+            OPEN, PROTOCOL, LOGIN, STAT, NOT_FOUND = 3010, 3006, 3007, 3017, 3011
+            self.rfile.read(20)
+            self.reply(b"\0\0", OK, struct.pack(">ii", 0x310, 0))
+            while header := self.rfile.read(24):
+                stream, request, size = header[:2], *struct.unpack(">H16xi", header[2:])
+                path = self.rfile.read(size).decode(errors="replace")
+                if request == PROTOCOL:
+                    self.reply(stream, OK, struct.pack(">ii", 0x310, 2))  # a manager
+                elif request == LOGIN:
+                    self.reply(stream, OK, bytes(16))
+                elif request in (OPEN, STAT):
+                    tried = ",".join(urllib.parse.parse_qs(path.partition("?")[2]).get("tried", [])).split(",")
+                    servers = [server for server in self.server.servers if server[0] not in tried]
+                    if servers:
+                        host, port = servers[0 if request == STAT else -1]
+                        self.reply(stream, REDIRECT, struct.pack(">i", port) + host.encode())
+                    else:
+                        self.reply(stream, ERROR, struct.pack(">i", NOT_FOUND) + b"no server has the file\0")
+                else:
+                    self.reply(stream, ERROR, struct.pack(">i", 3013) + b"not supported\0")
 
 
 class FakeRucio(http.server.ThreadingHTTPServer):
@@ -352,7 +394,8 @@ fi
         })
         wait_for("redirector", lambda: listening(REDIRECTOR, self.ports[REDIRECTOR]))
         if "XRD_OPENVERIFY_LOCATE" in settings:
-            wait_for("sites in the locator", lambda: self.metric("locator_sites") == 6)
+            endpoints = sum(len(protocols) for protocols in self.rucio.sites.values())
+            wait_for("sites in the locator", lambda: self.metric("locator_sites") == endpoints)
         wait_for("data server in cmsd", lambda: self.read("/store/ready") == CMSD_SERVER)
 
     def metric(self, name, **labels):
@@ -761,6 +804,50 @@ class RedirectorTest(PluginTest):
         self.rucio.replicas[self.lfn] = [f"127.0.0.1:{cluster.ports[CMSD_SERVER]}"]
         self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
         self.wait_for_metric("verify_probes_total", source="rucio", host="127.0.0.1", result="success")
+
+
+class SilentServerTest(PluginTest):
+    """Redirectors of sites send stats to a server that accepts connections and does not reply."""
+
+    settings = {
+        "XRD_CONNECTIONWINDOW": "120",  # the default, so that XrdCl does not give up on the server before the locator
+        "XRD_OPENVERIFY_LOCATE": "live",
+        "XRD_OPENVERIFY_LOCATE_TIMEOUT": "3",
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        silent = socket.create_server((SILENT_SERVER, 0))
+        cls.addClassCleanup(silent.close)
+        cluster.start("xrootd", "late_site")
+        cls.addClassCleanup(cluster.stop, "xrootd", "late_site")
+        cls.good, cls.silent = (LATE_SITE, cluster.ports[LATE_SITE]), silent.getsockname()
+        cls.redirector, other = SiteRedirector(cls.good), SiteRedirector(cls.silent)
+        for rse, redirector in ("T2_ONE_SILENT", cls.redirector), ("T2_SILENT", other):
+            cls.addClassCleanup(redirector.server_close)
+            cls.addClassCleanup(redirector.shutdown)
+            cluster.rucio.sites[rse] = [endpoint("root", *redirector.server_address)]
+            cls.addClassCleanup(cluster.rucio.sites.pop, rse)
+        super().setUpClass()
+
+    def read_next(self, exists=True):
+        """A new directory each time, so that the locator asks all sites."""
+        self.count = getattr(self, "count", 0) + 1
+        lfn = f"{self.folder}/{self.count}/1.root"
+        if exists:
+            cluster.put(LATE_SITE, lfn)
+        return cluster.read(lfn)
+
+    def test_silent_server(self):
+        self.assertEqual(self.read_next(), LATE_SITE)
+        self.redirector.servers = [self.silent, self.good]
+        for _ in range(2):
+            self.assertEqual(self.read_next(), LATE_SITE)
+        self.assertIsNone(self.read_next(exists=False))
+        self.wait_for_metric("locator_site_answers_total", rse="T2_ONE_SILENT", result="absent")
+        self.assertEqual(cluster.metric("locator_site_answers_total", rse="T2_ONE_SILENT", result="no_reply"), 0)
+        # After its only server, the redirector of the other site has no more.
+        self.wait_for_metric("locator_site_answers_total", rse="T2_SILENT", result="absent")
 
 
 class RestartTest(PluginTest):

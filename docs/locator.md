@@ -42,6 +42,10 @@ How it works:
   `XRD_OPENVERIFY_EWMA_*`, `MIN_ATTEMPTS`, `*_THRESHOLD` and `PROBE_COOLDOWN` settings, but separately: a missing
   reply or a failed login is a failure, any reply is a success. An avoided site is asked once per cooldown. These scores have no effect
   on copies from Rucio and cmsd, and failed read checks have no effect on the locator.
+- A site's redirector can send a stat to a data server that is down. If that server does not reply, the locator asks
+  the redirector for another one (`tried=`), until a server replies, the redirector has no other server, or the time
+  of the search is over. In the second case the site has said no. It avoids the server for 1 minute. This is only for
+  root.
 
 In live mode:
 
