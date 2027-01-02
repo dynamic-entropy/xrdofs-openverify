@@ -248,7 +248,11 @@ OpenVerifyLocation OpenVerifyLocator::Search(const OpenVerifyLocateRequest& requ
             result.status = Contains(wave->directories, rse) ? Status::Directory : Status::Found;
             for (const auto& name : wave->found) {
                 if (name == rse || result.redirector || Contains(wave->directories, name)) continue;
-                result.others.push_back(copy_at(name));
+                auto copy = copy_at(name);
+                // Some sites have two RSEs for the same files.
+                const auto same = [&](const OpenVerifyCopy& other) { return other.pfn == copy.pfn; };
+                if (same(result) || std::ranges::any_of(result.others, same)) continue;
+                result.others.push_back(std::move(copy));
             }
         }
         Remember(request, result);

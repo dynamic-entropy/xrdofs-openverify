@@ -219,6 +219,20 @@ void Test_AllCopiesAreFound() {
     Expect(f.Count("/store/user/u/d/2") == 2 && f.last.others.size() == 1, "the directory has two sites");
 }
 
+void Test_TwoRsesWithTheSameFiles() {
+    Fixture f;
+    const auto stage = [](const std::string& name) {
+        auto site = Site(name);
+        site.rse += "_Stage";
+        return site;
+    };
+    f.locator.SetSites({Site("A"), stage("A"), Site("B"), stage("B")});
+    f.prober.content["A"] = f.prober.content["B"] = {"/store/user/u/d/1"};
+    f.Count("/store/user/u/d/1");
+    Expect(f.last.status == Status::Found && f.last.others.size() == 1 && f.last.others.at(0).pfn != f.last.pfn,
+           "each copy once");
+}
+
 void Test_TheOtherCopiesCanBeLate() {
     auto prober = std::make_unique<HangingProber>();
     OpenVerifyLocatorConfig config;
@@ -837,6 +851,7 @@ int main() {
     Test_Paths();
     Test_OneBroadcastPerDirectory();
     Test_AllCopiesAreFound();
+    Test_TwoRsesWithTheSameFiles();
     Test_TheOtherCopiesCanBeLate();
     Test_WrongHintStillFindsTheFile();
     Test_MissingFiles();
