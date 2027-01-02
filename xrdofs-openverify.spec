@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.6.5
+Version:        0.6.6
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,10 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Sat Jan 02 2027 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.6-1
+- Copies in Rucio whose endpoint is a federation redirector, such as CNAF's, are tried last. They are refused if
+  the file comes from another federation.
+
 * Sat Jan 02 2027 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.5-1
 - Clients that read a file and want a second server get an error if they have all copies in Rucio. Before, they went to
   the locator and cmsd.
