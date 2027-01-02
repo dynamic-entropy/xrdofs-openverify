@@ -1,7 +1,7 @@
 %{!?xrootd_min_evr:%global xrootd_min_evr 6.0.0}
 
 Name:           xrdofs-openverify
-Version:        0.6.7
+Version:        0.6.8
 Release:        1%{?dist}
 Summary:        OpenVerify OFS plugin for XRootD
 
@@ -60,6 +60,10 @@ fi
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog
+* Sat Jan 02 2027 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.8-1
+- Use up to 4 connections for checks of the same server. Before, checks at a slow server waited for each other until
+  they timed out.
+
 * Sat Jan 02 2027 OpenVerify maintainers <xrootd-dev@cern.ch> - 0.6.7-1
 - Locator: if a site's redirector sends a request to a data server that does not reply, ask it again for another one.
 - Dashboard: show how much of what was sent to cmsd it really found.
