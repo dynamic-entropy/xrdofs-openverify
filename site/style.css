@@ -17,6 +17,8 @@
   --go: light-dark(#111, #ffc814);
   --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
 * { box-sizing: border-box; min-width: 0; }
 html { scroll-padding-top: 16px; }
 body {
@@ -83,6 +85,8 @@ button, select {
 button:hover { background: var(--panel); }
 button:disabled { opacity: .4; cursor: default; }
 button[aria-pressed=true] { background: var(--ink); color: var(--bg); }
+#theme { min-width: 9.5em; color: #111; background: none; border-color: #111; }
+#theme:hover { background: #111; color: #fff; }
 
 /* Request lifecycle */
 .cases { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 32px; }
@@ -152,13 +156,17 @@ pre code { font-size: inherit; overflow-wrap: normal; }
 footer { display: flex; flex-wrap: wrap; gap: 12px 32px; padding-block: 36px; background: #111; color: #fff; font-size: 16px; }
 footer p { margin-right: auto; }
 
+@media (max-width: 1210px) {
+  nav { position: relative; }
+  .brand { flex-basis: 100%; }
+  #theme { position: absolute; top: 14px; right: 0; min-width: 8em; padding: 6px 8px; font-size: 14px; }
+}
 @media (max-width: 860px) {
   .lifecycle, .ewma { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .hero .wide { display: none; }
   .hero .small { display: block; }
 }
 @media (max-width: 640px) {
-  .brand { flex-basis: 100%; }
   .spec div { grid-template-columns: minmax(0, 1fr); }
   nav { gap: 0 18px; }
   .bars { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; }
