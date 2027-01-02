@@ -54,6 +54,10 @@ The proxy or certificate needs read access at the sites.
 | `XRD_OPENVERIFY_MAX_WAITERS` | Most checks that may wait for a slot (default `128`). Redirects beyond it go to the client unverified |
 | `XRD_OPENVERIFY_QUEUE_TIMEOUT_MS` | Longest wait for a slot in milliseconds (default twice `XRD_OPENVERIFY_VERIFY_TIMEOUT`). After it the redirect goes to the client unverified |
 
+Checks of one server that run at the same time use up to 4 connections, because a server handles the requests of a
+connection one after the other. In the logs of the site, the additional ones have the user names `verify1` to `verify3`.
+This is only for root.
+
 ## Quarantine
 
 | Variable | Effect |

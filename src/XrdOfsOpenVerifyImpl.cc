@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -21,6 +23,52 @@
 #include "XrdSys/XrdSysError.hh"
 
 namespace {
+// XrdCl has one connection per user name and server, and a server handles the requests of a connection one after the
+// other. At a slow server, checks that share a connection wait for each other until they time out. So give checks that
+// run at the same time different user names. The first connection has the normal name. The others are only used if
+// needed, because each one is a new login.
+class CheckConnection {
+   public:
+    explicit CheckConnection(const std::string& endpoint) {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        m_endpoint = &s_endpoints[endpoint];
+        const auto& running = m_endpoint->running;
+        m_index = m_endpoint->first;
+        for (size_t i = 1; i < kConnections; ++i) {
+            const size_t next = (m_endpoint->first + i) % kConnections;
+            if (running[next] < running[m_index]) m_index = next;
+        }
+        ++m_endpoint->running[m_index];
+    }
+    ~CheckConnection() {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        --m_endpoint->running[m_index];
+    }
+    CheckConnection(const CheckConnection&) = delete;
+    CheckConnection& operator=(const CheckConnection&) = delete;
+
+    // The user name and "@" for the URL, or nothing. The login has room for 8 characters.
+    std::string Prefix() const { return m_index ? "verify" + std::to_string(m_index) + "@" : std::string(); }
+
+    // The server can still be busy with the request, so the next check starts with another connection.
+    void TimedOut() {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        m_endpoint->first = (m_index + 1) % kConnections;
+    }
+
+   private:
+    static constexpr size_t kConnections = 4;
+    struct Endpoint {
+        size_t first{0};
+        std::array<int, kConnections> running{};
+    };
+    inline static std::mutex s_mutex;
+    inline static std::unordered_map<std::string, Endpoint> s_endpoints;
+
+    Endpoint* m_endpoint;
+    size_t m_index{0};
+};
+
 // Build the outbound verify URL. Do not forward the client request opaque: AAA
 // clients often send xrd.gsiusrpxy=/var/lib/condor/... (a path on the worker),
 // which would override X509_USER_PROXY on this host and cause Auth failed.
@@ -477,17 +525,25 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
             root_key = key.substr(scheme + 3);
         }
     }
-    const std::string url = useHttp ? MakeHttpVerifyUrl(key, haveToken ? token : std::string())
-                                    : MakeXrdClVerifyUrl(root_key, ztnPath, gsiCert, gsiKey, root_scheme);
+    std::optional<CheckConnection> connection;
+    if (!useHttp) connection.emplace(root_key.substr(0, root_key.find('/')));
+    const std::string url =
+        useHttp ? MakeHttpVerifyUrl(key, haveToken ? token : std::string())
+                : MakeXrdClVerifyUrl(connection->Prefix() + root_key, ztnPath, gsiCert, gsiKey, root_scheme);
 
     const uint16_t probe_timeout = ProbeTimeout16(timeout_seconds);
+
+    const auto failed = [&](const XrdCl::XRootDStatus& status) {
+        if (connection && status.code == XrdCl::errOperationExpired) connection->TimedOut();
+        return XrdCl::XRootDStatus{status, ClassifyXrdClStatus(status)};
+    };
 
     XrdCl::File f;
     // should we use others - readable open flags instead?
     auto st = f.Open(url, XrdCl::OpenFlags::Read, XrdCl::Access::None, probe_timeout);
     if (!st.IsOK()) {
         set_stage("open");
-        return XrdCl::XRootDStatus{st, ClassifyXrdClStatus(st)};
+        return failed(st);
     }
 
     // Stat, VectorRead, and Close must use the same budget as Open. The default
@@ -507,7 +563,7 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
         if (st.IsOK()) {
             return XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errInvalidResponse, 0, "openverify_stat_no_info"};
         }
-        return XrdCl::XRootDStatus{st, ClassifyXrdClStatus(st)};
+        return failed(st);
     }
 
     const uint64_t size = statInfo->GetSize();
@@ -557,7 +613,7 @@ XrdCl::XRootDStatus OpenVerifyFile::open_verify(const std::string& key, const ch
             return XrdCl::XRootDStatus{XrdCl::stError, XrdCl::errDataError, 0, "openverify_short_read"};
         }
         close_probe();
-        return XrdCl::XRootDStatus{st, ClassifyXrdClStatus(st)};
+        return failed(st);
     }
 
     if (final_host || final_port) {

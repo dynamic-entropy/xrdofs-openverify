@@ -171,6 +171,37 @@ class SiteRedirector(socketserver.ThreadingTCPServer):
                     self.reply(stream, ERROR, struct.pack(">i", 3013) + b"not supported\0")
 
 
+class SlowServer(socketserver.ThreadingTCPServer):
+    """Passes requests on to a server and needs a second for each open. Like a real server, it handles the requests of
+    a connection one after the other."""
+
+    daemon_threads = True
+
+    def __init__(self, *target):
+        super().__init__(("127.0.0.1", 0), self.Handler)
+        self.target = target
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            with socket.create_connection(self.server.target) as server:
+                threading.Thread(target=self.replies, args=(server,), daemon=True).start()
+                server.sendall(self.rfile.read(20))
+                while header := self.rfile.read(24):
+                    request, size = struct.unpack(">2xH16xi", header)
+                    body = self.rfile.read(size)
+                    if request == 3010:  # open
+                        time.sleep(1)
+                    server.sendall(header + body)
+
+        def replies(self, server):
+            try:
+                while data := server.recv(65536):
+                    self.connection.sendall(data)
+            except OSError:
+                pass  # closed
+
+
 class FakeRucio(http.server.ThreadingHTTPServer):
     """Knows the replicas in `replicas` (lfn -> list of endpoints in order of priority) and the sites."""
 
@@ -1010,6 +1041,23 @@ class RecoveryTest(PluginTest):
 
     def test_locator_site_that_refuses_the_login(self):
         self.check_locator("root", instead="closed_site")
+
+
+class SlowServerTest(PluginTest):
+    settings = {"XRD_OPENVERIFY_VERIFY_TIMEOUT": "4"}
+
+    def test_checks_do_not_wait_for_each_other(self):
+        server = SlowServer(SITE_A, cluster.ports[SITE_A])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        lfns = [f"{self.folder}/{n}.root" for n in range(8)]
+        for lfn in lfns:
+            cluster.put(SITE_A, lfn)
+            self.rucio.replicas[lfn] = ["{}:{}".format(*server.server_address)]
+        with concurrent.futures.ThreadPoolExecutor(len(lfns)) as pool:
+            self.assertEqual(list(pool.map(cluster.read, lfns)), [SITE_A] * len(lfns))
+        wait_for("all checks", lambda: cluster.metric("verify_probes_total", source="rucio", result="success") == 8, 20)
+        self.assertEqual(cluster.metric("verify_probes_total", source="rucio", result="failure"), 0)
 
 
 class LoadTest(PluginTest):
