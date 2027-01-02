@@ -25,7 +25,7 @@ Requires(post): systemd
 
 %description
 XrdOfsOpenVerify is an XRootD OFS plugin that wraps the native filesystem
-and verifies file integrity decisions during open operations.
+and checks that a copy can be read before it redirects a client there.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -56,7 +56,7 @@ if [ "$1" -ge 2 ]; then
 fi
 
 %files
-%doc README.md docs/prometheus.md docs/rse-endpoints-todo.md
+%doc README.md docs/*.md
 %{_libdir}/libXrdOfsOpenVerify.so
 
 %changelog

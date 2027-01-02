@@ -3,7 +3,7 @@
 Metrics are written in Prometheus text exposition format via
 `XRD_OPENVERIFY_METRICS_PATH` (node_exporter `textfile_collector`).
 
-Environment variables are summarized in `include/OpenVerifyMetrics.hh`.
+The settings are in the [configuration](configuration.md).
 Rucio-first locate (`XRD_OPENVERIFY_RUCIO=1`) adds lookup/source counters below.
 
 ## Grafana dashboards
@@ -251,7 +251,7 @@ histogram_quantile(0.99, sum by (le) (rate(xrootd_openverify_locate_rtt_seconds_
 
 ### Locator
 
-From 0.6.0, and only with `XRD_OPENVERIFY_LOCATE=shadow` or `live` (see the README), after the first list of sites from Rucio.
+From 0.6.0, and only with `XRD_OPENVERIFY_LOCATE=shadow` or `live` (see [the locator](locator.md)), after the first list of sites from Rucio.
 All names start with `xrootd_openverify_locator`.
 
 | Metric | Labels | Meaning |
@@ -440,7 +440,7 @@ returns false until the hold expires.
 These counters use the `xrootd_openverify_` prefix and the existing optional
 `xrootd_instance` label. All combinations are exported at zero on startup.
 No LFN, raw error, user name, gateway or arbitrary path component becomes a
-label. The counters work with [audit logging](../README.md#cmsd-recovery-audit)
+label. The counters work with [audit logging](audit.md)
 off. They measure decisions on the Rucio-first read path. Observe mode,
 disabled lookups, writes, and `SKIP_PREFIX` passthroughs are outside this cohort.
 
@@ -479,7 +479,7 @@ A cache hit retains the original response's status and filter counts.
 ### Retry provenance
 
 The counters below cover all protocols. The first two work with tracing
-disabled. The [client trace](../README.md#sampled-client-retry-trace)
+disabled. The [client trace](audit.md#sampled-client-retry-trace)
 provides per-file evidence for sampled LFNs and optionally all exhausted recoveries.
 
 | Counter | Labels | Counts |

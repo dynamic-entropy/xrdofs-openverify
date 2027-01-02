@@ -622,7 +622,7 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
 
         // Configured skip: cmsd located a next hop; do not verify-open it from here.
         // SAM AAA `/store/test/xrootd/<SITE>/...` is a TFC pin, not a DID — probing
-        // the regional with the global host cert hammers the federation (see README).
+        // the regional with the global host cert hammers the federation (see docs/sam-aaa.md).
         if (!skip_reason.empty()) {
             hop.Passthrough();
             accepted = true;

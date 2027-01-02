@@ -124,7 +124,7 @@ enum class OpenVerifyRequestResult : int {
 // XRD_OPENVERIFY_RUCIO_IGNORE_PREFIX: skip list_replicas only; cmsd locate is still verified.
 // XRD_OPENVERIFY_SKIP_PREFIX: skip Rucio *and* verify; one cmsd open, pass the redirect through
 // (same idea as transit). Use for SAM AAA `/store/test/xrootd` — ignore-prefix alone still
-// verify-opens regional hops from the global host. See README.
+// verify-opens regional hops from the global host. See docs/sam-aaa.md.
 //
 // Locate misses that XRootD redirects with a static ENOENT xrootd.redirect
 // (cms-xrd-transit.cern.ch, see OpenVerifyStaticRedirect.hh) are accepted without
