@@ -451,6 +451,7 @@ disabled lookups, writes, and `SKIP_PREFIX` passthroughs are outside this cohort
 | `cmsd_fallback_total` | `reason`, `protocol`, `outcome` | One terminal result per open that entered fallback, regardless of internal retries. |
 | `cmsd_recovered_total` | `reason`, `protocol`, `disposition` | The verified and cached subset of fallback. Never add this to the fallback total. |
 | `open_outcome_total{outcome="http_refused"}` | (instance) | Opens of HTTP clients without a usable Rucio copy (0.5.21+). They do not go to cmsd and are not in `cmsd_fallback_total`. |
+| `open_outcome_total{outcome="no_other_source"}` | (instance) | Clients that already read the file, wanted a second server (`triedrc=resel`) and had all copies in Rucio (0.6.5+). They get an error, and do not go to the locator or cmsd. They are not in `cmsd_fallback_total` or the `exhausted` counters. |
 | `rucio_empty_total` | `cause`, `protocol` | Empty lists, including cached ones, for every terminal outcome. |
 | `audit_records_total` | `result` | Audit append attempts, `written` or `failed`. A failure emits one warning per process and leaves routing unchanged. |
 

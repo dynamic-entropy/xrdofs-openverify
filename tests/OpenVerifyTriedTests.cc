@@ -113,11 +113,20 @@ void Test_MergeTriedOpaque() {
 
 }  // namespace
 
+void Test_WantsAnotherSource() {
+    Expect(WantsAnotherSource("tried=a.example&triedrc=resel"), "a client that looks for a second server");
+    Expect(WantsAnotherSource("?authz=x&tried=a.example,b.example&triedrc=resel,enoent"), "XrdCl adds its errors");
+    Expect(!WantsAnotherSource("tried=a.example&triedrc=enoent,resel"), "the first code is the one of the client");
+    Expect(!WantsAnotherSource("tried=a.example&triedrc=ioerr"), "a failed server");
+    Expect(!WantsAnotherSource("tried=a.example") && !WantsAnotherSource(nullptr), "no code");
+}
+
 int main() {
     Test_ParseTriedHosts();
     Test_IsInTriedList();
     Test_AppendTriedHost();
     Test_MergeTriedOpaque();
+    Test_WantsAnotherSource();
     if (g_failures) {
         std::cerr << g_failures << " failure(s)\n";
         return 1;

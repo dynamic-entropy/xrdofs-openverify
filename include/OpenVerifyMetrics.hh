@@ -23,8 +23,19 @@ class OpenVerifyHostReliability;
 // How open() finished. Stall is a cmsd SFS_STALL return. LocatorWait asks the client to come back while
 // the locator still looks for the file; cmsd was not asked. Redirect is SFS_REDIRECT with no accept.
 // HttpRefused is an open by an HTTP client without a usable Rucio copy; cmsd was not asked.
+// NoOtherSource is a client that already uses a copy and has tried all others in Rucio; cmsd was not asked.
 // Error / Ok / Other are the remaining non-accept returns (SFS_ERROR, SFS_OK, anything else).
-enum class OpenVerifyFinish : int { Stall, LocatorWait, Accepted, Redirect, HttpRefused, Error, Ok, Other };
+enum class OpenVerifyFinish : int {
+    Stall,
+    LocatorWait,
+    Accepted,
+    Redirect,
+    HttpRefused,
+    NoOtherSource,
+    Error,
+    Ok,
+    Other
+};
 
 // One open() produces exactly one of these. record_accept is false for unverified
 // pass-through (queue congestion, cleartext bearer, unparsed URL): the client still
@@ -474,7 +485,7 @@ class OpenVerifyMetrics {
     std::atomic<uint64_t> m_loc_locator[3]{};  // verified, cache, unverified
     std::atomic<uint64_t> m_loc_xrootd_passthrough{0};
     std::atomic<uint64_t> m_loc_skip_passthrough{0};
-    static constexpr int kOpenOutcomeCount = 19;
+    static constexpr int kOpenOutcomeCount = 20;
     std::atomic<uint64_t> m_open_outcome[kOpenOutcomeCount]{};
     std::atomic<uint64_t> m_rucio_curl_tcp_reused{0};
     std::atomic<uint64_t> m_rucio_curl_tcp_new{0};

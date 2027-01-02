@@ -107,6 +107,8 @@ OpenVerify sanitizes the **inbound** open path once to a CMS LFN (substring from
 
 XRootD answers a 404 under `/store` with its static redirect to the AAA transit redirector, so the plugin cannot use 404 there. XRootD looks up a file before it deletes it, so `DELETE` is redirected to one of the copies, and that site decides. Full-URL redirects over HTTP need XRootD 6.2.0 or later.
 
+**Jobs that want a second server:** CMSSW reads a file from two servers if it can. To get another one, it opens the file again with the servers it has in `tried=` and `triedrc=resel`. If these are all copies in Rucio, the open ends with "no replicas" (0.6.5+) and the job goes on with the server it has. Before, cmsd was asked, and nearly always named a site that the job already had. Without a working server CMSSW does not send `resel`, and cmsd is still asked.
+
 **Static xrootd.redirect fallback:** CMS global redirectors have `xrootd.redirect cms-xrd-transit.cern.ch:1094 ? /store`. When cmsd has no server for a file, XRootD replaces the ENOENT with this redirect after the plugin's `open()` returns, so OpenVerify never sees or verifies it. OpenVerify reads the same rules from the config file and counts these opens as `outcome=transit` (`source=xrootd` / `fallback=transit`) instead of `cmsd_error`. A client that comes back with this redirector in `tried=` gets the ENOENT, and that still counts as `cmsd_error`.
 
 ## SAM AAA `/store/test/xrootd`

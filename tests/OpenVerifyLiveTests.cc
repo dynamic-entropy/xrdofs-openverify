@@ -506,6 +506,25 @@ void Test_ClientTried() {
     ExpectOpen(d.Open(lfn, false, "tried=b.example"), "root://a.example:1094/" + lfn, "other clients can still use it");
 }
 
+void Test_NoOtherSource() {
+    Daemon d;
+    const std::string lfn = "/store/mc/in_rucio/5.root";
+    d.sites.Add("a", lfn);
+    d.Check("bad", 1094, lfn, true);
+    d.Check("a", 1094, lfn, true);
+    d.CheckCmsd(lfn);
+    const std::string no_replicas = "error " + std::to_string(EADDRNOTAVAIL);
+    ExpectOpen(d.Open(lfn, false, "tried=bad.example&triedrc=resel"), no_replicas, "the client has all copies");
+    ExpectOpen(d.Open(lfn, false, "tried=x.example,bad.example&triedrc=resel,enoent"), no_replicas,
+               "also after another redirector");
+    Expect(d.sites.Asked("a") == 0 && d.cmsd_opens == 0, "nobody was asked");
+    Expect(HasMetric(d, "open_outcome_total{outcome=\"no_other_source\"} 2"), "it has its own outcome");
+    ExpectOpen(d.Open(lfn, false, "tried=x.example&triedrc=resel"), "root://bad.example:1094/" + lfn,
+               "a copy that the client does not have yet");
+    ExpectOpen(d.Open(lfn, false, "tried=bad.example&triedrc=ioerr"), "root://a.example:1094/" + lfn,
+               "a client without a working server still gets a search");
+}
+
 void Test_RucioDown() {
     Daemon d;
     const std::string lfn = "/store/data/rucio_down/1.root";
@@ -786,6 +805,7 @@ int main() {
     Test_AnotherSiteThanRucio();
     Test_FailedCopies();
     Test_ClientTried();
+    Test_NoOtherSource();
     Test_RucioDown();
     Test_NotCovered();
     Test_Directory();

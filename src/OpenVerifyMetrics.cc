@@ -435,7 +435,7 @@ std::string OpenVerifyMetrics::BuildExpositionBody() const {
             "rucio_verified", "rucio_cache",     "rucio_unverified", "cmsd_verified", "cmsd_cache",
             "cmsd_unverified", "transit",        "skip",             "stall",         "retry_exhausted",
             "observe",         "http_refused",   "locator_verified", "locator_cache", "locator_unverified",
-            "locator_wait",    "cmsd_error",     "cmsd_ok",          "other"};
+            "locator_wait",    "no_other_source", "cmsd_error",      "cmsd_ok",       "other"};
         static_assert(sizeof(kOutcomeNames) / sizeof(kOutcomeNames[0]) == kOpenOutcomeCount,
                       "open outcome label count");
         for (int i = 0; i < kOpenOutcomeCount; ++i) {
@@ -1121,6 +1121,10 @@ OpenVerifyTerminal ClassifyOpenTerminal(OpenVerifyFinish finish, bool from_rucio
         term.outcome = "http_refused";
         return term;
     }
+    if (finish == OpenVerifyFinish::NoOtherSource) {
+        term.outcome = "no_other_source";
+        return term;
+    }
     if (finish == OpenVerifyFinish::Error) {
         term.outcome = "cmsd_error";
         return term;
@@ -1142,7 +1146,7 @@ void OpenVerifyMetrics::RecordOpenOutcome(const std::string& outcome) {
         "rucio_verified", "rucio_cache",     "rucio_unverified", "cmsd_verified", "cmsd_cache",
         "cmsd_unverified", "transit",        "skip",             "stall",         "retry_exhausted",
         "observe",         "http_refused",   "locator_verified", "locator_cache", "locator_unverified",
-        "locator_wait",    "cmsd_error",     "cmsd_ok",          "other"};
+        "locator_wait",    "no_other_source", "cmsd_error",      "cmsd_ok",       "other"};
     static_assert(sizeof(kOutcomeNames) / sizeof(kOutcomeNames[0]) == kOpenOutcomeCount, "open outcome label count");
     int idx = kOpenOutcomeCount - 1;
     for (int i = 0; i < kOpenOutcomeCount; ++i) {
@@ -1271,7 +1275,8 @@ void OpenVerifyMetrics::RecordRouting(OpenVerifyRucioLookupResult reason, bool d
         NoteUpdate();
         return;
     }
-    if (!locator && std::strcmp(terminal.outcome, "http_refused") != 0) {
+    if (!locator && std::strcmp(terminal.outcome, "http_refused") != 0 &&
+        std::strcmp(terminal.outcome, "no_other_source") != 0) {
         size_t o = 0;
         while (o + 1 < std::size(kFallbackOutcomes) && std::strcmp(terminal.outcome, kFallbackOutcomes[o]) != 0) ++o;
         m_fallback[davs][r][o].fetch_add(1, std::memory_order_relaxed);

@@ -252,6 +252,8 @@ void Test_OpenTerminalIsOneExclusiveOutcome() {
     ExpectOutcome(OpenVerifyFinish::Error, false, false, false, nullptr, false, 1, 3, "cmsd_error", false, false, false);
     ExpectOutcome(OpenVerifyFinish::HttpRefused, false, false, false, nullptr, false, 0, 3, "http_refused", false, false,
                   false);
+    ExpectOutcome(OpenVerifyFinish::NoOtherSource, false, false, false, nullptr, false, 0, 3, "no_other_source", false,
+                  false, false);
     ExpectOutcome(OpenVerifyFinish::Ok, false, false, false, nullptr, false, 1, 3, "cmsd_ok", false, false, false);
     ExpectOutcome(OpenVerifyFinish::Other, false, false, false, nullptr, false, 0, 3, "other", false, false, false);
 

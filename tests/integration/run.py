@@ -500,6 +500,15 @@ class CommonTests:
         self.rucio.down = True
         self.assertEqual(cluster.read(self.lfn), CMSD_SERVER)
 
+    def test_client_that_has_all_copies(self):
+        """CMSSW sends resel if it can read the file and wants a second server. There is none, so it gets an error."""
+        cluster.put(SITE_A, self.lfn)
+        cluster.put(CMSD_SERVER, self.lfn)
+        self.rucio.replicas[self.lfn] = [self.a]
+        self.assertIsNone(cluster.read(f"{self.lfn}?tried={SITE_A}&triedrc=resel"))
+        self.wait_for_metric("open_outcome_total", outcome="no_other_source")
+        self.assertEqual(cluster.read(f"{self.lfn}?tried={SITE_A}&triedrc=ioerr"), CMSD_SERVER)
+
     def test_missing_file(self):
         self.assertIsNone(cluster.read(self.lfn))
 

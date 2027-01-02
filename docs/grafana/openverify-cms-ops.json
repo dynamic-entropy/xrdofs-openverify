@@ -385,7 +385,7 @@
       "type": "timeseries",
       "id": 210,
       "title": "Outcome of each open",
-      "description": "Every read open ends in exactly one of these, without stalls (see the stat above) and without the waits of the live locator. unverified = sent without a check. retry_exhausted = three cmsd destinations failed and the client got the last one. http_refused = an HTTP client asked for a file without a usable Rucio copy. cmsd_error = cmsd returned an error. skip = SKIP_PREFIX.",
+      "description": "Every read open ends in exactly one of these, without stalls (see the stat above) and without the waits of the live locator. unverified = sent without a check. retry_exhausted = three cmsd destinations failed and the client got the last one. http_refused = an HTTP client asked for a file without a usable Rucio copy. no_other_source = a job that already reads the file wanted a second server, but there is no other copy (0.6.5+). cmsd_error = cmsd returned an error. skip = SKIP_PREFIX.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

@@ -122,16 +122,23 @@ inline size_t FindCgiKey(const std::string& body, const char* key) {
     return std::string::npos;
 }
 
-inline std::string TriedCgiValue(const char* opaque) {
+inline std::string TriedCgiValue(const char* opaque, const std::string& key = "tried") {
     if (!opaque || !*opaque) return {};
     std::string s = opaque;
     if (!s.empty() && s.front() == '?') s.erase(s.begin());
-    const size_t pos = FindCgiKey(s, "tried");
+    const size_t pos = FindCgiKey(s, key.c_str());
     if (pos == std::string::npos) return {};
-    const size_t start = pos + 6;
+    const size_t start = pos + key.size() + 1;
     size_t end = s.find('&', start);
     if (end == std::string::npos) end = s.size();
     return s.substr(start, end - start);
+}
+
+// CMSSW reads a file from two servers if it can. To get another one, it opens the file again with the servers that it
+// has in tried= and triedrc=resel. XrdCl appends the errors of this open. Without a working server there is no resel.
+inline bool WantsAnotherSource(const char* opaque) {
+    const auto codes = TriedCgiValue(opaque, "triedrc");
+    return codes.substr(0, codes.find(',')) == "resel";
 }
 
 inline std::unordered_set<std::string> ParseTriedHosts(const char* opaque) {

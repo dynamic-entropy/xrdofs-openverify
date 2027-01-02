@@ -439,10 +439,17 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
         }
     }
 
+    // The client already reads the file and only wants a second server, but it has all copies of Rucio. cmsd would
+    // nearly always name one of their sites again.
+    const bool no_other_source = !accepted && !m_locate_only && !rucio_only &&
+                                 fallback.status == OpenVerifyRucioLookupResult::Ok &&
+                                 static_cast<size_t>(fallback.tried) == fallback.candidates &&
+                                 WantsAnotherSource(opaque);
+
     // --- Locator (live mode) --------------------------------------------------
     // Rucio does not know the file, has no copy that works, or did not answer.
     OpenVerifyLocateService::Answer located;
-    const bool use_locator = !accepted && !m_observe && skip_reason.empty() && m_locate &&
+    const bool use_locator = !accepted && !no_other_source && !m_observe && skip_reason.empty() && m_locate &&
                              fallback.status != OpenVerifyRucioLookupResult::Disabled && m_locate->Covers(pathStr);
     if (use_locator) {
         using State = OpenVerifyLocateService::Answer::State;
@@ -545,6 +552,14 @@ int OpenVerifyFile::open(const char* fileName, XrdSfsFileOpenMode openMode, mode
     }
     if (rucio_only && !accepted) {
         noteTerminal(OpenVerifyFinish::HttpRefused);
+        return SFS_ERROR;
+    }
+
+    if (no_other_source) {
+        // XrdCl does not ask another redirector after this error, and XRootD does not replace it with its static
+        // redirect, as it does for ENOENT.
+        error.setErrInfo(EADDRNOTAVAIL, "no other site has a copy of the file");
+        noteTerminal(OpenVerifyFinish::NoOtherSource);
         return SFS_ERROR;
     }
 
